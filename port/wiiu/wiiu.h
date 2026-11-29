@@ -8,6 +8,15 @@
 namespace audio {
 void shutdown();
 void pause(bool on);
+// The DS Virtual Console menu's sounds (audio_wiiu.cpp): a sound's channels each a big-endian 16-bit buffer of its own, in memory the
+// voices may read (64-byte aligned, flushed), kept for as long as it may play. Played over the game's sound, on the TV and the GamePad.
+struct MenuSound {
+    s16 *data[2] = {nullptr, nullptr};  // one, or left and right
+    u32 frames = 0, rate = 0;
+    int channels = 0;
+};
+void play_menu_sound(const MenuSound &s, float volume);
+void stop_menu_sounds();
 }
 
 namespace wiiu {

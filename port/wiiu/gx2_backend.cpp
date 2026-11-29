@@ -5111,6 +5111,37 @@ struct ConsoleHost : vcmenu::Host {
         pad_layout = g_settings.pad_layout = vcmenu::layouts[l - 1].pad;
         wiiu::settings_due = true;
     }
+    // a WAV of the pack, read once and kept (the voices may still be playing it), each channel's samples big-endian on their own
+    std::vector<std::pair<std::string, audio::MenuSound>> sounds;
+    void play_sound(const std::string &file, float volume) override {
+        for (auto &s : sounds)
+            if (s.first == file) return audio::play_menu_sound(s.second, volume);
+        const std::string b = read(file);
+        audio::MenuSound m;
+        auto le16 = [&](size_t at) { return (u32)(u8)b[at] | (u32)(u8)b[at + 1] << 8; };
+        auto le32 = [&](size_t at) { return le16(at) | le16(at + 2) << 16; };
+        u32 bits = 0;
+        for (size_t at = 12; b.size() >= 20 && !b.compare(0, 4, "RIFF") && at + 8 <= b.size();) {
+            const u32 size = le32(at + 4);
+            if (!b.compare(at, 4, "fmt ") && at + 24 <= b.size()) {
+                m.channels = (int)le16(at + 10), m.rate = le32(at + 12), bits = le16(at + 22);
+            } else if (!b.compare(at, 4, "data") && bits == 16 && (m.channels == 1 || m.channels == 2)) {
+                m.frames = std::min<u32>(size, (u32)(b.size() - at - 8)) / (2 * m.channels);
+                for (int c = 0; c < m.channels; c++) {
+                    m.data[c] = (s16 *)memalign(64, m.frames * 2 + 64);
+                    if (!m.data[c]) return;
+                    for (u32 i = 0; i < m.frames; i++) m.data[c][i] = (s16)le16(at + 8 + (i * m.channels + c) * 2);  // (stored big-endian, as AX reads)
+                    DCFlushRange(m.data[c], m.frames * 2);
+                }
+                break;
+            }
+            at += 8 + size + (size & 1);
+        }
+        if (!m.frames) LOG("[vcmenu] %s isn't a sound this can play\n", file.c_str());
+        sounds.emplace_back(file, m);
+        audio::play_menu_sound(m, volume);
+    }
+    void stop_sounds() override { audio::stop_menu_sounds(); }
     void manual() override {
         menu_item = 0;
         menu_restore_confirm = false;

@@ -12,6 +12,7 @@
 
 #include "audio/host.h"
 #include "audio_iface.h"
+#include "wiiu.h"
 
 namespace {
 constexpr u32 RING = 8192;     // samples per channel
@@ -39,9 +40,15 @@ u32 play_pos() {
     return off.currentOffset % RING;
 }
 
+constexpr int MENU_VOICES = 8;  // the DS Virtual Console menu's (play_menu_sound)
+AXVoice *menu_voice[MENU_VOICES];
+int menu_next;
+
 // The caller owns output_mutex, including rollback from partially completed startup.
 void cleanup_locked() {
     playing = false;
+    for (AXVoice *&v : menu_voice)
+        if (v) AXFreeVoice(v), v = nullptr;
     AXVoice *const mine[2] = {voice[0], voice[1]};
     voice[0] = voice[1] = nullptr;
     for (AXVoice *v : mine)
@@ -106,6 +113,53 @@ void init() {
     write_pos = CUSHION;
 }
 void set_volume(float v) { gain = v; }
+
+// The DS Virtual Console menu's sounds: voices of their own, a few, taken in turn and kept; a mono sound in both ears, a stereo one a voice
+// an ear. Each plays once, at its own rate, at the menu's volume times the options menu's.
+void play_menu_sound(const MenuSound &s, float volume) {
+    std::lock_guard lock(output_mutex);
+    if (!initialized || !s.frames || !s.data[0]) return;
+    const float v = std::clamp(volume * gain, 0.0f, 1.0f);
+    for (int c = 0; c < s.channels; c++) {
+        AXVoice *&voice = menu_voice[menu_next];
+        menu_next = (menu_next + 1) % MENU_VOICES;
+        if (!voice) voice = AXAcquireVoice(30, nullptr, nullptr);
+        if (!voice) return;
+        AXVoiceBegin(voice);
+        AXSetVoiceState(voice, AX_VOICE_STATE_STOPPED);
+        AXSetVoiceType(voice, 0);
+        AXVoiceVeData ve{};
+        ve.volume = (u16)(0x8000 * v);
+        AXSetVoiceVe(voice, &ve);
+        AXVoiceDeviceMixData mix[6];
+        memset(mix, 0, sizeof mix);
+        if (s.channels == 1) mix[0].bus[0].volume = mix[1].bus[0].volume = 0x8000;  // both ears
+        else mix[c].bus[0].volume = 0x8000;
+        AXSetVoiceDeviceMix(voice, AX_DEVICE_TYPE_TV, 0, mix);
+        AXSetVoiceDeviceMix(voice, AX_DEVICE_TYPE_DRC, 0, mix);
+        AXVoiceOffsets off{};
+        off.dataType = AX_VOICE_FORMAT_LPCM16;
+        off.loopingEnabled = AX_VOICE_LOOP_DISABLED;
+        off.loopOffset = 0;
+        off.endOffset = s.frames - 1;
+        off.currentOffset = 0;
+        off.data = s.data[c];
+        AXSetVoiceOffsets(voice, &off);
+        AXSetVoiceSrcType(voice, AX_VOICE_SRC_TYPE_LINEAR);
+        AXSetVoiceSrcRatio(voice, (float)s.rate / AXGetInputSamplesPerSec());
+        AXSetVoiceState(voice, AX_VOICE_STATE_PLAYING);
+        AXVoiceEnd(voice);
+    }
+}
+void stop_menu_sounds() {
+    std::lock_guard lock(output_mutex);
+    for (AXVoice *voice : menu_voice)
+        if (voice) {
+            AXVoiceBegin(voice);
+            AXSetVoiceState(voice, AX_VOICE_STATE_STOPPED);
+            AXVoiceEnd(voice);
+        }
+}
 // silence while the HOME Menu is up: the voices would otherwise repeat what's in the ring
 void pause(bool on) {
     std::lock_guard lock(output_mutex);
