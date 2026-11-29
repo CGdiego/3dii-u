@@ -188,6 +188,8 @@ bool register_room_uds() {
     azl::SetLogSink([](const char *line) { OSReport("[uds-link] %s\n", line); });
     live_room = std::make_shared<UdsContext>();
     live_room->configuration = config;
+    if (config.game_id == 0x0004000000126300ULL)
+        live_room->room.SetEarlyGameReceive(true);
     live_room->room.SetChatSink(room_chat.load());
     live_room->room.SetTickCallback([](u64 now) {
         if (room_shutting_down.load(std::memory_order_acquire) || !wiiu::network::wireless_enabled()) return;

@@ -144,6 +144,9 @@ public:
     void SetHandOverBurst(u32 packets) {
         hand_over_burst_.store(packets < 1 ? 1 : packets);
     }
+    // Keep relay control ordered while allowing eligible game frames past a gap.
+    void SetEarlyGameReceive(bool enabled) { early_game_receive_.store(enabled); }
+
     u32 hand_over_burst() const {
         return hand_over_burst_.load();
     }
@@ -225,6 +228,7 @@ private:
     std::atomic<int> error_{static_cast<int>(Error::None)};
     std::atomic<bool> stop_requested_{false};
     std::atomic<int> fast_level_{0};
+    std::atomic<bool> early_game_receive_{false};
     std::atomic<u32> hand_over_burst_{1}; ///< the room's packets handed over per round (SetHandOverBurst)
     std::atomic<u32> send_budget_{0};     ///< bytes of the game's queue handed to ENet per round (SetSendBudget; 0 = all of it)
     std::atomic<u32> cap_drop_max_{0};    ///< game frames dropped (acknowledged) at ENet's limit instead of refused, at most this many held (SetCapDrop; 0 = off)

@@ -4,6 +4,10 @@
 
 #include <cerrno>
 
+#ifdef __WIIU__
+#include <coreinit/thread.h>
+#endif
+
 #include "azl/chat_core.hpp"
 #include "azl/flow_relief.hpp"
 #include "azl/log.hpp"
@@ -390,6 +394,14 @@ std::size_t RoomClient::queued_bytes() const {
 }
 
 void RoomClient::Run(Config config, u32 generation) {
+#ifdef __WIIU__
+    // The Wii U std::thread launcher ignores the requested worker priority.
+    OSThread* worker = OSGetCurrentThread();
+    const int previous = OSGetThreadPriority(worker);
+    constexpr int kRoomPriority = 14;
+    if (previous > kRoomPriority) OSSetThreadPriority(worker, kRoomPriority);
+    Log("net: Wii U room worker priority %d -> %d", previous, OSGetThreadPriority(worker));
+#endif
     // Where and when the thread really started: a thread that is created on a core the game has no
     // CPU time on can sit unscheduled for a long time.
     Log("net: thread running on core %d, %lu ms after the request", platform::CurrentCore(),
@@ -596,7 +608,7 @@ void RoomClient::Run(Config config, u32 generation) {
         pause_noted = false;
 
         ENetEvent event;
-        client->azlDeliverOutOfOrder = fast_level_.load() >= 2 ? 1u : 0u; // (the room's reliable stream handed over as it arrives)
+        client->azlDeliverOutOfOrder = (fast_level_.load() >= 2 || early_game_receive_.load()) ? 1u : 0u; // (the room's reliable stream handed over as it arrives)
         const u32 cap_drop_max = cap_drop_max_.load(std::memory_order_relaxed);
         client->azlCapDrop = cap_drop_max != 0 ? EarlyFilter : nullptr; // (at the limit: a game frame dropped, not refused)
         client->azlCapDropMax = cap_drop_max;                          // (... with the title's bound of the placeholders, never ENet's default)
