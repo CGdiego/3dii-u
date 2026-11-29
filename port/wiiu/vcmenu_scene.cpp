@@ -497,7 +497,10 @@ bool Scene::load(const std::string &data, const std::string &language, int platf
     lua_setglobal(L, "VCMENU_DATA");
     lua_getglobal(L, "VCMENU_DATA");
 
+    // The pictures in the order of their paths: a Lua table's own order changes from one Lua to the next, and the console keeps the
+    // textures it made at the menu's first opening by these indices for every opening after (a second opening drew with the wrong ones)
     std::vector<std::pair<std::string, int>> by_path;
+    std::vector<std::pair<std::string, Texture>> listed;
     if (get(L, "textures") && lua_istable(L, -1)) {
         lua_pushnil(L);
         while (lua_next(L, -2)) {
@@ -506,12 +509,16 @@ bool Scene::load(const std::string &data, const std::string &language, int platf
             t.w = (uint32_t)num(L, "w");
             t.h = (uint32_t)num(L, "h");
             t.format = (uint32_t)num(L, "format");
-            by_path.emplace_back(lua_tostring(L, -2), (int)textures.size());
-            textures.push_back(t);
+            listed.emplace_back(lua_tostring(L, -2), t);
             lua_pop(L, 1);
         }
     }
     lua_pop(L, 1);
+    std::sort(listed.begin(), listed.end(), [](const auto &x, const auto &y) { return x.first < y.first; });
+    for (auto &l : listed) {
+        by_path.emplace_back(l.first, (int)textures.size());
+        textures.push_back(l.second);
+    }
     auto texture_at = [&](std::string path) {
         for (auto &c : path) c = (char)tolower((unsigned char)c);
         for (auto &p : by_path) {
