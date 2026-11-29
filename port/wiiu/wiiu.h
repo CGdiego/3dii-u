@@ -88,6 +88,9 @@ bool menu_open();
 void menu_disable();  // a game built with the Builder's "In-game menu: Off" (content/no_menu)
 int game_speed();  // percent
 bool menu_wants_quit();
+bool menu_wants_reset();  // the DS Virtual Console menu's reset, or a restore point loaded: start the title again
+// (input thread) the GamePad as the DS Virtual Console menu reads it: what's held (VPAD_BUTTON_*), the sticks (-1 to 1, y up), a touch
+void menu_pad(u32 held, float lx, float ly, float rx, float ry, bool touch, u16 x, u16 y);
 void menu_quit_now();  // as choosing Quit there: a test route's "KEY quit", so a run in Cemu ends the way a player ends one
 // the game's software keyboard and Mii selector (GamePad pixels)
 void keyboard_input(u32 pressed, bool touch_began, u16 x, u16 y);

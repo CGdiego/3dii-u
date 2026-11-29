@@ -9,6 +9,7 @@ enum class Restore { None, Restored, Deferred, Unsafe };
 bool export_to_card(std::string &message);
 bool stage_restore(std::string &message);
 Restore take_staged_restore(std::string &message);
+bool newest_backup(int when[6]);  // (with the card's lock held) the newest backup's date: year, month, day, hour, minute, second
 
 enum class Action { None, Export, StageRestore };
 // Input queues one action; the card thread owns it through completion. GPU reads a copy.

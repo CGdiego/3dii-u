@@ -461,6 +461,7 @@ static int hid_thread(int, void *) {
         cx = (s16)(sx * 156.0f);
         cy = (s16)(sy * 156.0f);
         const bool menu_was_open = wiiu::menu_open();
+        wiiu::menu_pad(pad_held, pad_x, pad_y, pad_rx, pad_ry, touch_was, px, py);
         wiiu::menu_input(presses, toggle_menu);
         const bool menu_took_input = menu_was_open || wiiu::menu_open();
         if (!menu_took_input) {
@@ -470,6 +471,10 @@ static int hid_thread(int, void *) {
         if (!leaving && wiiu::menu_wants_quit()) {
             leaving = true;
             SYSLaunchMenu();
+        }
+        if (!leaving && wiiu::menu_wants_reset() && !wiiu::save_backup::requests.view().busy) {  // (a restore staged first)
+            leaving = true;
+            SYSRelaunchTitle(0, nullptr);
         }
         if (autoplay || kernel::g_live_path || wiiu::test_run()) {
             tick++;

@@ -472,6 +472,18 @@ Restore take(const Context &c, std::string &message) {
 static Context current() { return {kernel::save_root(), card_mount, g_game.program_id, g_game.name}; }
 bool export_to_card(std::string &message) { return snapshot([&] { return export_backup(current(), time(nullptr), message); }); }
 bool stage_restore(std::string &message) { return snapshot([&] { return stage(current(), message); }); }
+// the newest backup's date and time, from its name (YYYYMMDD-HHMMSS...): the DS Virtual Console menu's restore point. false if there's none
+bool newest_backup(int when[6]) {
+    const auto c = current();
+    std::error_code ec;
+    std::string newest;
+    fs::directory_iterator it(game(c, "saves"), ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (backup_name(name) && name > newest) newest = name;
+    }
+    return !newest.empty() && sscanf(newest.c_str(), "%4d%2d%2d-%2d%2d%2d", &when[0], &when[1], &when[2], &when[3], &when[4], &when[5]) == 6;
+}
 Restore take_staged_restore(std::string &message) {
     const auto c = current();
     // Listing the game's mounted folder can confirm an ordinary boot without statting the restore journal.

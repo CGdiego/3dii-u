@@ -3,7 +3,7 @@
 code the console runs (port/wiiu/vcmenu_scene.cpp), built for this PC, gives the quads, and they're drawn here with Pillow. The game's
 screens show as grey with their names. Nothing of the pack leaves the PC.
 
-    python tools/vcmenu_preview.py <pack folder> <out.png> [--language nl] [--drc]
+    python tools/vcmenu_preview.py <pack folder> <out.png> [--language nl] [--drc] [--frames 60] [--press 70:right 100:a ...]
 (the pack: games/vc_menu in a checkout, after a build or `python builder/vcmenu.py <content folder> <pack folder>`)"""
 import argparse
 import io
@@ -18,8 +18,8 @@ GXX = 'C:/msys64/mingw64/bin/g++.exe'
 
 def build():
     exe = os.path.join(ROOT, 'build_win_builder', 'vcmenu_preview', 'vcmenu_preview.exe')
-    sources = [ROOT + '/tools/vcmenu_preview.cpp', ROOT + '/port/wiiu/vcmenu_scene.cpp', ROOT + '/port/wiiu/lua_all.cpp']
-    deps = sources + [ROOT + '/port/wiiu/vcmenu_scene.h']
+    sources = [ROOT + '/tools/vcmenu_preview.cpp', ROOT + '/port/wiiu/vcmenu_scene.cpp', ROOT + '/port/wiiu/vcmenu_lua.cpp', ROOT + '/port/wiiu/lua_all.cpp']
+    deps = sources + [ROOT + '/port/wiiu/vcmenu_scene.h', ROOT + '/port/wiiu/screen_layouts.h']
     if not os.path.exists(exe) or any(os.path.getmtime(s) > os.path.getmtime(exe) for s in deps):
         os.makedirs(os.path.dirname(exe), exist_ok=True)
         env = {**os.environ, 'PATH': os.path.dirname(GXX) + os.pathsep + os.environ.get('PATH', '')}  # (its compiler's own DLLs)
@@ -55,10 +55,15 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--language', default='en')
     ap.add_argument('--drc', action='store_true')
+    ap.add_argument('--frames', type=int, default=60, help='frames played before the picture (60 a second)')
+    ap.add_argument('--press', nargs='*', default=[], help='<frame>:<button> or <frame>:touch:<x>:<y> (GamePad pixels)')
     a = ap.parse_args()
-    r = subprocess.run([build(), a.pack, a.language] + (['drc'] if a.drc else []), capture_output=True, text=True, encoding='utf-8')
+    r = subprocess.run([build(), a.pack, a.language, 'drc' if a.drc else 'tv', str(a.frames)] + a.press, capture_output=True, text=True,
+                       encoding='utf-8')
+    if r.stderr.strip():
+        print(r.stderr.strip())
     if r.returncode:
-        sys.exit(r.stderr)
+        sys.exit(1)
     textures, cache = {}, {}
     canvas = None
     quads = 0
