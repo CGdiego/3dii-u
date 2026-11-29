@@ -880,7 +880,7 @@ ApplicationWindow {
                             label: "Matching base"
                             sub: app.wupBaseText
                             Pill { text: "Choose manifest"; onClicked: app.chooseWupBase() }
-                            Pill { text: "Use last build"; visible: app.hasWupBase; onClicked: app.clearWupBase() }
+                            Pill { text: "Clear selection"; visible: app.hasWupBase; onClicked: app.clearWupBase() }
                         }
                         CardRow {
                             visible: app.outputFormat === "homebrew"

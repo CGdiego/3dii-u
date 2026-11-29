@@ -133,12 +133,12 @@ ApplicationWindow {
             text: app.wupBaseText
             onChoose: app.chooseWupBase()
         }
-        Button { visible: app.outputFormat === "wup-update" && app.hasWupBase; text: "Use last full base build"; onClicked: app.clearWupBase() }
+        Button { visible: app.outputFormat === "wup-update" && app.hasWupBase; text: "Clear selection"; onClicked: app.clearWupBase() }
         Label {
             visible: app.outputFormat === "wup-update"
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: "Install a matching base from this updated Builder first. Keep the base game and saves."
+            text: "Select the .base.json saved beside the full WUP installed on your Wii U."
         }
         RowLayout {
             visible: app.outputFormat === "homebrew"

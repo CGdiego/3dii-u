@@ -342,6 +342,8 @@ def main():
                                                         'its code and shaders (tools/check_ports.py --cold)')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) // 2))
     a = ap.parse_args()
+    if a.output_format == 'wup-update' and not a.wup_base_manifest:
+        ap.error('WUP updates require --wup-base-manifest with the .base.json from the full WUP installed on the Wii U.')
     if a.menu_shortcut is not None and not valid_menu_shortcut(a.menu_shortcut):
         ap.error('--menu-shortcut requires two different buttons from ' + ', '.join(MENU_BUTTONS))
     for s in (sys.stdout, sys.stderr):  # run from a console, whose code page may lack a character of a game's name: shown escaped, not fatal
@@ -479,8 +481,7 @@ def build(a):
     input_summary = dict(program_id=f'{game.title_id:016X}', game_version=getattr(game,'version',0),
                          update=dict(title_id=f'{update.title_id:016X}',version=update.version) if update else None,
                          dlc=dict(title_id=f'{dlc.title_id:016X}',version=dlc.version) if dlc else None)
-    inventory_path = os.path.join(WORK_GAMES, '_wup', 'base-inventories', info['title_id'] + '.json')
-    selected_manifest = getattr(a, 'wup_base_manifest', None) or inventory_path
+    selected_manifest = a.wup_base_manifest
     if is_update:
         try:
             base_record = wup_update.read_manifest(selected_manifest, int(info['title_id'],16))
@@ -785,7 +786,6 @@ def build(a):
         base_record = wup_update.remember_base(pending_manifest,title,int(info['title_id'],16),inputs=input_summary,root=ROOT)
     pack_wup(a.otp, title, wup)
     if not is_update:
-        wup_update.write_manifest(inventory_path,base_record)
         wup_update.write_manifest(wup+'.base.json',base_record)
         print('Base build manifest: '+wup+'.base.json',flush=True)
 

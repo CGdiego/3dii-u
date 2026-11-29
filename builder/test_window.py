@@ -758,16 +758,24 @@ try:
                 complete('@done homebrew update')
             state.clearQueue()
             # Update choices and CLI flags belong to the queued job, not the form.
+            state.setOutputFormat('wup-update')
+            state.st.pop('wup_base_manifest', None)
+            enqueue('Missing manifest')
+            assert not state.jobs and state.dialog['title'] == 'The installed base manifest is required'
+            state.answer(True)
+            manifest = os.path.join(base, 'matching.base.json')
+            with open(manifest, 'w', encoding='utf-8') as file:
+                file.write('{}')
             for parts in ('binary', 'both'):
                 state.setOutputFormat('wup-update')
                 state.setWupUpdateParts(parts)
-                state.st['wup_base_manifest'] = 'matching.base.json'
+                state.st['wup_base_manifest'] = manifest
                 enqueue('Native update')
                 job = state.jobs[0]
                 assert job.output.endswith(os.path.normcase('Native update_NativeWUP_Update'))
                 assert job.argv[job.argv.index('--output-format') + 1] == 'wup-update'
                 assert job.argv[job.argv.index('--wup-update-parts') + 1] == parts
-                assert job.argv[job.argv.index('--wup-base-manifest') + 1] == 'matching.base.json'
+                assert job.argv[job.argv.index('--wup-base-manifest') + 1] == manifest
                 assert '--otp' in job.argv and '--homebrew-parts' not in job.argv
                 state.setOutputFormat('wup')
                 with mock.patch.object(gui.subprocess, 'Popen', return_value=worker):

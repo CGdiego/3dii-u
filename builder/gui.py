@@ -418,7 +418,7 @@ class App(QObject):
                        menuShortcut=shortcut if pipeline.valid_menu_shortcut(shortcut) else '',
                        note='Pick one of your 3DS games to start. The builder reads its name and icon, and asks about its update and DLC.',
                        updateText='None', hasUpdate=False, dlcText='None', hasDlc=False, modText='None', hasMod=False, artText=NO_ART, hasArt=False, artUrl='', artOwn=False, iconText=NO_ART, hasIconArt=False, iconArtUrl='', tileUrl='', bezelText=NO_BEZEL, hasBezel=False, padArtText=NO_PAD_ART, hasPadArt=False, gameSoundText=NO_GAME_SOUND, hasGameSound=False, saveText=NO_SAVE, hasSave=False, artKeySet=bool(self.st.get('sgdb_key')), soundSet=os.path.isfile(BOOT_SOUND), artStyle=self.st.get('art_style', 'console'), gameMenu=self.st.get('game_menu', True) is not False, library=[], keysOk=False, keysNeeded=False, keysText='', otpOk=False,
-                       otpText='', sysOk=False, sysText='', outputFormat=self.st.get('output_format', 'wup') if self.st.get('output_format') in ('wup','wup-update','homebrew') else 'wup', homebrewParts=self.st.get('homebrew_parts', 'full') if self.st.get('homebrew_parts') in ('full','binary','shaders','both') else 'full', wupBaseText=self.st.get('wup_base_manifest') or 'Last full base built in this work folder', hasWupBase=bool(self.st.get('wup_base_manifest')), wupUpdateParts=self.st.get('wup_update_parts','both') if self.st.get('wup_update_parts') in ('binary','both') else 'both', target=self.st.get('target', 'card'), destText='', cards=[], building=False, view='form', stages=[],
+                       otpText='', sysOk=False, sysText='', outputFormat=self.st.get('output_format', 'wup') if self.st.get('output_format') in ('wup','wup-update','homebrew') else 'wup', homebrewParts=self.st.get('homebrew_parts', 'full') if self.st.get('homebrew_parts') in ('full','binary','shaders','both') else 'full', wupBaseText=self.st.get('wup_base_manifest') or 'Choose the .base.json from the installed full WUP', hasWupBase=bool(self.st.get('wup_base_manifest')), wupUpdateParts=self.st.get('wup_update_parts','both') if self.st.get('wup_update_parts') in ('binary','both') else 'both', target=self.st.get('target', 'card'), destText='', cards=[], building=False, view='form', stages=[],
                        stage=-1, failed=False, progress=0.0, detail='', log='', resultText='', where='', dialog=None, version=VERSION,
                        buildName='', queueItems=[], queuePending=0, queueRunning=False,
                        rootOk=bool(pipeline.ROOT) and os.path.isfile(os.path.join(pipeline.ROOT, 'tools', 'win', 'build3ds.py')),
@@ -1103,7 +1103,7 @@ class App(QObject):
     @Slot()
     def chooseWupBase(self):
         if self._s['building']: return
-        path = QFileDialog.getOpenFileName(None, 'Choose the matching full WUP base manifest',
+        path = QFileDialog.getOpenFileName(None, 'Choose the .base.json from the installed full WUP',
                        os.path.dirname(self.st.get('wup_base_manifest','')), 'WUP base manifests (*.base.json);;JSON files (*.json)')[0]
         if path:
             self.st['wup_base_manifest'] = path
@@ -1114,7 +1114,7 @@ class App(QObject):
     def clearWupBase(self):
         if self._s['building']: return
         self.st.pop('wup_base_manifest',None)
-        self.set(wupBaseText='Last full base built in this work folder',hasWupBase=False)
+        self.set(wupBaseText='Choose the .base.json from the installed full WUP',hasWupBase=False)
         save_settings(self.st)
 
     @Slot(str)
@@ -1381,6 +1381,12 @@ class App(QObject):
     def build_job(self):
         if not self.game or self.busy() or self._s['updateState'] == 'restarting':
             return
+        if self._s['outputFormat'] == 'wup-update':
+            manifest = self.st.get('wup_base_manifest', '')
+            if not manifest or not os.path.isfile(manifest):
+                self.tell('The installed base manifest is required',
+                          'Choose the .base.json saved beside the exact full WUP installed on the Wii U.', 'warn')
+                return
         if not self._s['rootOk']:
             self.tell('The build engine is missing', 'The engine folder next to 3Dii U Builder.exe holds the recompiler and its toolchain. Copy the '
                                                      'whole 3Dii U Builder folder again, engine folder included.', 'error')
@@ -1406,7 +1412,7 @@ class App(QObject):
         if self._s['outputFormat'] != 'homebrew': argv += ['--otp', self.st['otp']]
         if self._s['outputFormat'] == 'wup-update':
             argv += ['--wup-update-parts', self._s['wupUpdateParts']]
-            if self.st.get('wup_base_manifest'): argv += ['--wup-base-manifest', self.st['wup_base_manifest']]
+            argv += ['--wup-base-manifest', manifest]
         elif self._s['outputFormat'] == 'homebrew': argv += ['--homebrew-parts', self._s['homebrewParts']]
         system = self.st.get('system', '')
         if system:

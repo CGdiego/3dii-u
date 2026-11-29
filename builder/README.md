@@ -47,7 +47,7 @@ builder does not silently migrate console data. Homebrew identity is unchanged.
 
 Every full WUP build now writes a matching `.base.json` beside its installer
 folder and keeps a copy in the Builder work folder. In **WUP update → Matching
-base**, choose that file, or use the last full base from the same work folder.
+base**, choose the .base.json saved beside the exact full WUP installed on your Wii U.
 Both update modes require this manifest. Old size-only inventories are rejected;
 make a full base with this Builder once to register its assets. Keep the manifest
 when moving a base build to another PC.
