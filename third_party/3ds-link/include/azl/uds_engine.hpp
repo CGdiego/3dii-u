@@ -84,6 +84,7 @@ struct ScanParams {
     u8 ssid_len = 0;
     u32 wlan_comm_id = 0xFFFFFFFF; ///< only networks of this game (all ones = any)
     u8 id8 = 0xFF;                 ///< ... and of this id8 (0xFF = any)
+    bool use_recent_beacons = false; ///< passive scan uses broadcasts received by the room worker
     u32 cancel = 0;                ///< the game's event: once it is signalled the scan stops waiting
 };
 

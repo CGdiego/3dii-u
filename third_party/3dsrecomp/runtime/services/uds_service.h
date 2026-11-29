@@ -1,6 +1,7 @@
 #pragma once
 #include "../service.h"
 #include "uds_events.h"
+#include "services.h"
 #include "azl/room_client.hpp"
 #include "azl/dlp_hub.hpp"
 #include "azl/dlp_real_net.hpp"
@@ -41,13 +42,14 @@ struct UdsContext {
 
 class UdsService final : public Service {
     std::shared_ptr<UdsContext> context;
+    const bool use_recent_beacons;
     static constexpr u32 bad_buffer = 0xD9001830;
     const u8 *read_buffer(u32 address, u32 size) {
         return guest_readable_locked(address, size) ? gptr(address) : nullptr;
     }
 public:
-    explicit UdsService(std::shared_ptr<UdsContext> ctx)
-        : Service("nwm::UDS"), context(std::move(ctx)) {}
+    explicit UdsService(std::shared_ptr<UdsContext> ctx, bool use_recent_beacons)
+        : Service("nwm::UDS"), context(std::move(ctx)), use_recent_beacons(use_recent_beacons) {}
     void handle(IPC &ipc) override {
         if (!wiiu::network::wireless_enabled() && ipc.cmd() != 0x03 && ipc.cmd() != 0x0b) { ipc.result(azl::res::kWirelessOff); return; }
         auto &engine = context->engine;
@@ -63,6 +65,8 @@ public:
             for (u32 i = 0; i < 10; ++i) azl::StoreLE32(bytes + 4 * i, ipc[2 + i]);
             azl::NodeInfo node;
             node.Load(bytes);
+            if (node.friend_code_seed == 0x0000123456789ABCULL)
+                node.friend_code_seed = cfg_console_id();
             u32 event = 0;
             const u32 result = engine.Initialize(node, ipc[1], ipc.cmd() == 0x1b ? ipc[12] : 0x100, &event);
             if (result) { ipc.result(result); break; }
@@ -140,6 +144,7 @@ public:
             azl::StoreLE32(bssid, ipc[4]);
             azl::StoreLE32(bssid + 4, ipc[5]);
             std::copy_n(bssid, 6, scan.bssid.begin());
+            scan.use_recent_beacons = use_recent_beacons;
             scan.ssid_len = ipc[14];
             scan.wlan_comm_id = ipc[15];
             scan.id8 = ipc[16];

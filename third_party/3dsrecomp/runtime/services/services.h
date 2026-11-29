@@ -7,6 +7,7 @@
 #include "languages.h"
 
 namespace kernel {
+u64 cfg_console_id();
 // The host console's own Miis (the Wii U's accounts: frontend_wiiu.cpp), as 0x60-byte store data, filled before the services start.
 // Games see them in Mii Maker's database (fs.cpp), as the player's Mii (frd:u) and in the Mii Selector (apt.cpp).
 extern std::vector<std::array<u8, 0x60>> g_host_miis;

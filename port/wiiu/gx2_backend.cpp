@@ -326,6 +326,8 @@ uint32_t vertex_registers = shader_budget::kDefaultVertex;
 bool state_lost = true;  // the GPU's state no longer matches what was last set
 void shader_mode() {
     GX2SetShaderModeEx(GX2_SHADER_MODE_UNIFORM_BLOCK, vertex_registers, 64, 0, 0, shader_budget::pixel(vertex_registers), 192);
+    // Restore the game clip range after GX2 context changes.
+    GX2SetRasterizerClipControlEx(TRUE, TRUE, TRUE);
 }
 void require_vs_registers(uint32_t required) {
     const uint32_t next = shader_budget::vertex(vertex_registers, required);
@@ -5436,7 +5438,6 @@ void gfx_thread_init() {
     GX2SetupContextStateEx(ctx, TRUE);
     GX2SetContextState(ctx);
     shader_mode();
-    GX2SetRasterizerClipControlEx(TRUE, TRUE, TRUE);
     GX2SetSwapInterval(1);
     ring = (u8 *)memalign(0x1000, RING_SIZE);
     if (!ring) FATAL("out of memory for the GPU ring\n");
@@ -6859,7 +6860,7 @@ void gfx_pump(bool quiet) {
         draw_menu();
         if(network_menu::active() && network_keyboard::active()) {
             if(!network_keyboard::draw()) draw_keyboard();
-            GX2SetContextState(ctx);cur_color=nullptr;
+            restore_context();
         }
         screen_fresh = true;
     } else if (draw_keyboard() || draw_mii_selector(mii_layout)) {

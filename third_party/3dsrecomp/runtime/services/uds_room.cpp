@@ -92,6 +92,7 @@ public:
 };
 }
 
+
 void register_room_dlp() {
     if (!live_room) return;
     const u32 low = u32(g_game.program_id);
@@ -99,7 +100,7 @@ void register_room_dlp() {
         low != 0x00030a00 && low != 0x0008b400) return;
     azl::LobbyConfig config{};
     config.game_tid = g_game.program_id;
-    config.friend_seed = 0x0000123456789ABCull; // matches CFG block 0x00090000
+    config.friend_seed = cfg_console_id();
     config.max_players = 8;
     const auto mii = player_mii();
     for (u32 i = 0; i < 10; ++i)
@@ -207,7 +208,11 @@ bool register_room_uds() {
         if (state == azl::RoomClient::State::Idle && !room_shutting_down.load(std::memory_order_acquire))
             live_room->engine.OnTransportDown(azl::NetworkStatusChangeReason::ConnectionLost);
     });
-    register_service(std::make_shared<UdsService>(live_room));
+    // These titles can request passive discovery during gameplay. Keep the
+    // simulated scan dwell for titles that have not been tested on this path.
+    const bool use_recent_beacons = config.game_id == 0x0004000000055D00ULL ||
+                                    config.game_id == 0x0004000000030800ULL;
+    register_service(std::make_shared<UdsService>(live_room, use_recent_beacons));
 
     publish_room_events();
     return true;

@@ -2439,7 +2439,10 @@ u32 UdsEngine::ScanBeacons(u32 command, u8* out, u32 out_size, const ScanParams&
     const u64 window = std::min<u64>(
         static_cast<u64>(__builtin_popcount(scan.channel_mask & kScanChannelBits)) * scan.dwell_ms,
         kMaxScanWindowMs);
-    WaitForScan(scan, window);
+    // The relay receives broadcasts continuously, independently of guest scans.
+    const bool cached = scan.type == 1 && scan.use_recent_beacons;
+    if (!cached) WaitForScan(scan, window);
+    const u64 beacon_age = cached ? 3 * kBeaconIntervalMs : kBeaconIntervalMs;
 
     const bool asks_id = scan.wlan_comm_id != 0xFFFFFFFF || scan.id8 != 0xFF;
     const bool odd = scan.type > 1 || scan.mode > 3 || scan.dwell_ms < 10 || scan.ssid_len > 32;
@@ -2463,7 +2466,7 @@ u32 UdsEngine::ScanBeacons(u32 command, u8* out, u32 out_size, const ScanParams&
         std::size_t cur = kBeaconDataReplyHeaderSize;
         for (const HeardBeacon& heard_beacon : received_beacons_) {
             const WifiPacket& beacon = heard_beacon.packet;
-            if (heard_beacon.rx_ms + kBeaconIntervalMs < started) {
+            if (heard_beacon.rx_ms + beacon_age < started) {
                 continue; // not beaconing any more
             }
             if (scan.bssid != kBroadcastMac && beacon.transmitter_address != scan.bssid) {
@@ -2520,7 +2523,7 @@ u32 UdsEngine::ScanBeacons(u32 command, u8* out, u32 out_size, const ScanParams&
         Log("uds: scan 0x%02x: type %u mode %u channels 0x%04x x %u ms = %lu ms, bssid %02x:%02x:%02x:%02x:%02x:%02x,"
             " asks wlancommid 0x%08lx id8 0x%02x%s -> %u network(s), %u with other ids (%s)",
             static_cast<unsigned>(command), scan.type, scan.mode, scan.channel_mask, scan.dwell_ms,
-            static_cast<unsigned long>(window), scan.bssid[0], scan.bssid[1], scan.bssid[2], scan.bssid[3],
+            static_cast<unsigned long>(cached ? 0 : window), scan.bssid[0], scan.bssid[1], scan.bssid[2], scan.bssid[3],
             scan.bssid[4], scan.bssid[5], static_cast<unsigned long>(scan.wlan_comm_id), scan.id8,
             odd ? " (odd input)" : "", static_cast<unsigned>(entries), static_cast<unsigned>(differ),
             enforced ? "left out" : "only counted");

@@ -7,9 +7,29 @@
 #include "services.h"
 #include <fstream>
 
+#ifdef __WIIU__
+#include <coreinit/time.h>
+#endif
+
 namespace kernel {
 
 int g_system_language = -1;
+
+u64 cfg_console_id() {
+    constexpr u64 legacy_id = 0x0000123456789ABCULL;
+#ifdef __WIIU__
+    if (g_game.program_id == 0x0004000000030800ULL) {
+        // Generate once per process so CFG, UDS and Download Play agree on
+        // the identity even if the player leaves and rejoins a lobby.
+        static const u64 session_id = [] {
+            const u64 id = static_cast<u64>(OSGetTime()) & 0x0000FFFFFFFFFFFFULL;
+            return id && id != legacy_id ? id : legacy_id + 1;
+        }();
+        return session_id;
+    }
+#endif
+    return legacy_id;
+}
 
 u32 cfg_languages() { return regions_languages(g_game.regions); }
 
@@ -76,7 +96,7 @@ static void fill_block(u32 id, u32 dst, u32 size) {
         break;
     case 0x00090000:  // console unique id
     case 0x00090001:
-        if (size >= 8) w64(dst, 0x0000123456789ABCull);
+        if (size >= 8) w64(dst, cfg_console_id());
         break;
     case 0x000A0000:  // user name
         put_utf16(dst, "Mario", std::min<u32>(size / 2, 10));
