@@ -437,8 +437,12 @@ enet_socket_send(ENetSocket socket, const ENetAddress *address,
         if (buffers[i].dataLength > 65507 - length) return -1;
         length += buffers[i].dataLength;
     }
-    unsigned char *data = malloc(length ? length : 1);
-    if (!data) return -1;
+    unsigned char local[ENET_PROTOCOL_MAXIMUM_MTU] __attribute__((aligned(64)));
+    unsigned char *data = length <= sizeof local ? local : malloc(length);
+    if (!data) {
+        errno = ENOMEM;
+        return -1;
+    }
     for (size_t i = 0; i < bufferCount; ++i) {
         memcpy(data + offset, buffers[i].data, buffers[i].dataLength);
         offset += buffers[i].dataLength;
@@ -453,7 +457,8 @@ enet_socket_send(ENetSocket socket, const ENetAddress *address,
         ? sendto(socket, data, length, 0, (struct sockaddr *)&sin, sizeof sin)
         : send(socket, data, length, 0);
     const int error = errno;
-    free(data);
+    if (data != local) free(data);
+    if (sent < 0) errno = error;
     return sent < 0 && (error == EWOULDBLOCK || error == EAGAIN) ? 0 : sent;
 }
 
@@ -472,8 +477,15 @@ enet_socket_receive(ENetSocket socket, ENetAddress *address,
        to 64 bytes. The generic unaligned path can reject UDP with EMSGSIZE.
        Keep at least one extra byte so truncation remains detectable. */
     const size_t receiveCapacity = (capacity + 1 + 63) & ~(size_t)63;
-    void *allocation = NULL;
-    if (posix_memalign(&allocation, 64, receiveCapacity) != 0) return -1;
+    unsigned char local[ENET_PROTOCOL_MAXIMUM_MTU + 64] __attribute__((aligned(64)));
+    void *allocation = local;
+    if (receiveCapacity > sizeof local) {
+        const int status = posix_memalign(&allocation, 64, receiveCapacity);
+        if (status != 0) {
+            errno = status;
+            return -1;
+        }
+    }
     unsigned char *data = allocation;
     const int received = recvfrom(socket, data, receiveCapacity, MSG_DONTWAIT,
                                   (struct sockaddr *)&sin, &sinLength);
@@ -485,7 +497,8 @@ enet_socket_receive(ENetSocket socket, ENetAddress *address,
                         received >= 0 ? ENET_NET_TO_HOST_16(sin.sin_port) : 0, word);
     }
     if (received < 0 || (size_t)received > capacity) {
-        free(data);
+        if (data != local) free(data);
+        if (received < 0) errno = error;
         if (received >= 0 || error == EINTR || error == EMSGSIZE) return -2;
         return error == EWOULDBLOCK || error == EAGAIN ? 0 : -1;
     }
@@ -495,7 +508,7 @@ enet_socket_receive(ENetSocket socket, ENetAddress *address,
         memcpy(buffers[i].data, data + offset, count);
         offset += count;
     }
-    free(data);
+    if (data != local) free(data);
     if (address) {
         address->host = sin.sin_addr.s_addr;
         address->port = ENET_NET_TO_HOST_16(sin.sin_port);

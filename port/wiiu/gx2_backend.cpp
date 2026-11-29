@@ -119,21 +119,25 @@ inline void prof_add(int k, OSTime since) {
 // A pass is the draws into one target, a clear, a copy, or the present. Each starts with two stamps from the GPU's clock: the cycle its command processor
 // reached it (top of the pipe) and the cycle everything before it had finished (bottom). A pass took from the later of its own two to the next pass's
 // bottom, which leaves out time the GPU sat waiting for commands. Read back three flips later, when the GPU is done with them.
-enum { GT_DRAW, GT_FILL, GT_TRANSFER, GT_COPY, GT_LCD, GT_PRESENT, GT_END, GT_KINDS };
-const char *const gt_kind_name[GT_KINDS] = {"draw", "clear", "transfer", "copy", "lcd", "present", "end"};
+enum { GT_DRAW, GT_FILL, GT_TRANSFER, GT_COPY, GT_LCD, GT_PRESENT, GT_SHADER, GT_DECODE, GT_OTHER, GT_END, GT_KINDS };
+const char *const gt_kind_name[GT_KINDS] = {"draw", "clear", "transfer", "copy", "lcd", "present", "shader", "decode", "other", "end"};
 constexpr u32 GT_FRAMES = 4, GT_MARKS = 128, GT_SUMS = 48;
 struct GtFrame {
     u64 *top = nullptr, *bot = nullptr;  // in memory the GPU writes
-    u32 tag[GT_MARKS];
+    u64 tag[GT_MARKS];
     u8 kind[GT_MARKS];
     u32 n = 0;
+    bool clipped = false;
 };
 GtFrame gt[GT_FRAMES];
 u32 gt_cur;
 bool gt_on = true, gt_broken;
+std::atomic<bool> shader_gpu_timing{false};
+std::atomic<u32> shader_timing_filter{0};  // low word of the target state key
+u64 focused_shader_key;  // GPU thread only
 std::atomic<bool> live_gpu_timing{false};  // opt-in GPU timestamps in a release build; no alarm-based CPU sampler
 struct GtSum {
-    u32 tag;
+    u64 tag;
     u8 kind;
     u64 ticks;
     u32 count;
@@ -144,7 +148,7 @@ volatile u64 gt_busy, gt_span;
 volatile bool gt_reset;
 OSTime gt_last_end;
 
-void gt_mark(u8 kind, u32 tag) {
+void gt_mark(u8 kind, u64 tag) {
     if ((!kMeasure && !live_gpu_timing.load(std::memory_order_relaxed)) || !gt_on || gt_broken) return;
     GtFrame &f = gt[gt_cur];
     if (!f.top) {
@@ -158,7 +162,10 @@ void gt_mark(u8 kind, u32 tag) {
         DCFlushRange(f.top, GT_MARKS * 16);
     }
     if (f.n && f.kind[f.n - 1] == kind && f.tag[f.n - 1] == tag) return;  // the same pass, going on
-    if (f.n >= GT_MARKS - 1 && kind != GT_END) return;
+    if (f.n >= GT_MARKS - 1 && kind != GT_END) {
+        f.clipped = true;
+        return;
+    }
     if (f.n >= GT_MARKS) return;
     GX2SampleTopGPUCycle(&f.top[f.n]);
     GX2SampleBottomGPUCycle(&f.bot[f.n]);
@@ -167,7 +174,7 @@ void gt_mark(u8 kind, u32 tag) {
     f.n++;
 }
 
-void gt_add(u8 kind, u32 tag, u64 ticks) {
+void gt_add(u8 kind, u64 tag, u64 ticks) {
     const u32 n = gt_nsum;
     for (u32 i = 0; i < n; i++)
         if (gt_sum[i].kind == kind && gt_sum[i].tag == tag) {
@@ -205,7 +212,7 @@ void gt_flip(u32 first_target) {
                 const OSTime to = (OSTime)GX2GPUTimeToCPUTime(f.bot[i + 1]);
                 const u64 t = to > from ? (u64)(to - from) : 0;
                 busy += t;
-                gt_add(f.kind[i], f.tag[i], t);
+                if (!f.clipped || i + 2 < f.n) gt_add(f.kind[i], f.tag[i], t);
             }
             const OSTime end = (OSTime)GX2GPUTimeToCPUTime(f.bot[f.n - 1]);
             if (gt_last_end && end > gt_last_end) gt_span = gt_span + (u64)(end - gt_last_end);
@@ -217,6 +224,7 @@ void gt_flip(u32 first_target) {
         DCFlushRange(f.top, GT_MARKS * 16);
     }
     f.n = 0;
+    f.clipped = false;
     gt_mark(GT_DRAW, first_target);  // draws before the first change of target go to the target still bound
 }
 
@@ -502,10 +510,13 @@ static void gfd_scan(const u8 *d, u32 n, const u8 *idx, u32 idx_size) {
 }
 
 // one shader's blocks as a GFD file of their own, its blocks numbered as the first of their kind
-static std::vector<u8> gfd_one(const GfdShader &g) {
-    std::vector<u8> out(gfd_file_head);
-    const size_t at = out.size();
-    out.resize(at + g.head_len + g.prog_len);
+static const std::vector<u8> &gfd_one(const GfdShader &g) {
+    // The renderer loads programs serially, and WHB copies them into GX2
+    // storage before returning. Reuse the staging buffer between loads.
+    static std::vector<u8> out;
+    out.resize(gfd_file_head.size() + g.head_len + g.prog_len + gfd_end.size());
+    std::copy(gfd_file_head.begin(), gfd_file_head.end(), out.begin());
+    const size_t at = gfd_file_head.size();
     if (!gfd_resident.empty()) {
         // gfd_scan checked both extents before this pack became resident.
         memcpy(out.data() + at, gfd_resident.data() + g.head_at, g.head_len);
@@ -521,7 +532,7 @@ static std::vector<u8> gfd_one(const GfdShader &g) {
     }
     for (size_t blk : {at, at + g.head_len})
         for (int k = 0; k < 8; k++) out[blk + 24 + k] = 0;  // block id and index: 0
-    out.insert(out.end(), gfd_end.begin(), gfd_end.end());
+    std::copy(gfd_end.begin(), gfd_end.end(), out.begin() + at + g.head_len + g.prog_len);
     return out;
 }
 
@@ -536,7 +547,7 @@ GX2VertexShader *load_vs(u32 index) {
         if (kMeasure) st_shipped_vs_reuses++;
         return s;
     }
-    std::vector<u8> one = gfd_one(gfd_vs[index]);
+    const auto &one = gfd_one(gfd_vs[index]);
     s = WHBGfxLoadGFDVertexShader(0, one.data());
     if (!s) FATAL("cannot load vertex shader %u\n", index);
     return s;
@@ -555,7 +566,7 @@ GX2PixelShader *load_ps(u32 index) {
         if (kMeasure) st_shipped_ps_reuses++;
         return s;
     }
-    std::vector<u8> one = gfd_one(gfd_ps[index]);
+    const auto &one = gfd_one(gfd_ps[index]);
     s = WHBGfxLoadGFDPixelShader(0, one.data());
     if (!s) FATAL("cannot load pixel shader %u\n", index);
     return s;
@@ -720,15 +731,17 @@ void load_shader_tables() {
     LOG("[gx2] %u fragment and %u vertex shader keys available\n", (u32)ps_table.size(), h->num_vs);
 }
 
-// find_ps's memory of states seen, cleared when the console compiles a shader (gfx_pump)
+// Bounded fast lookup; the exact shader table remains the source of truth.
 const DrawState *ps_last_ds;
 u64 ps_last_version;
 GX2PixelShader *ps_last;
 struct SeenPixelShader {
+    u64 key;
     GX2PixelShader *shader;
     u64 fallback_epoch;  // zero for specialized programs, which survive fallback changes
 };
-std::unordered_map<u64, SeenPixelShader> ps_seen;
+std::array<SeenPixelShader, 4096> ps_seen{};
+std::array<SeenPixelShader, 1024> ps_forced_seen{};
 u64 ps_fallback_epoch = 1;
 bool ps_last_forced;
 
@@ -741,8 +754,6 @@ GX2PixelShader *find_ps(const DrawState &ds) {
     ps_last_forced = forced;
     last_ds = &ds;
     last_version = g.ds_version;
-    GX2PixelShader *uber = forced && ds.need_shade ? uber_for(ds) : nullptr;
-    if (uber) return last = uber;
     // Nearly every state has been seen before, and a quick hash finds it. The shaders' own keys are hashed a byte at a time, slow on this CPU.
     u32 words[FS_KEY_WORDS];
     const u32 nwords = fs_key_words(ds, words);
@@ -753,9 +764,29 @@ GX2PixelShader *find_ps(const DrawState &ds) {
         ha ^= hb >> 15;
     }
     const u64 quick = (u64)ha << 32 | hb;
-    if (const auto s = ps_seen.find(quick); s != ps_seen.end()
-        && (!s->second.fallback_epoch || s->second.fallback_epoch == ps_fallback_epoch))
-        return last = s->second.shader;
+    GX2PixelShader *uber = nullptr;
+    if (forced) {
+        auto &forced_seen = ps_forced_seen[(ha ^ hb) & (ps_forced_seen.size() - 1)];
+        if (forced_seen.shader && forced_seen.key == quick &&
+            forced_seen.fallback_epoch == ps_fallback_epoch)
+            return last = forced_seen.shader;
+        // The fallback families cannot reproduce these fragment operations.
+        // Keep exact shader lookup (and compilation on a miss) available even
+        // during a forced-fallback comparison.
+        const bool cube = ds.need_tex[0] && !ds.tex[0].null_tex &&
+                          (ds.tex[0].type == 1 || ds.tex[0].type == 4);
+        uber = ds.need_shade && !ds.wbuffer &&
+                               ds.scissor_mode != 1 && !cube && !uses_proctex(ds)
+                                   ? uber_for(ds) : nullptr;
+        if (uber) {
+            forced_seen = {quick, uber, ps_fallback_epoch};
+            return last = uber;
+        }
+    }
+    auto &seen = ps_seen[(ha ^ hb) & (ps_seen.size() - 1)];
+    if (seen.shader && seen.key == quick &&
+        (!seen.fallback_epoch || seen.fallback_epoch == ps_fallback_epoch))
+        return last = seen.shader;
     const std::string k((const char *)words, nwords * 4);
     const u64 h = fnv64(k.data(), k.size());
     auto it = ps_table.find(h);
@@ -802,7 +833,7 @@ GX2PixelShader *find_ps(const DrawState &ds) {
         miss_put(k.data(), k.size());
         if ((ds.need_shade || ds.wbuffer || ds.scissor_mode == 1) && shader_compile_on()) shader_compile_request(false, compile_key, gen_fs_glsl(normalized), 0);  // gfx_pump installs it under the same canonical key
     }
-    ps_seen[quick] = {r, fallback ? ps_fallback_epoch : 0};
+    seen = {quick, r, fallback ? ps_fallback_epoch : 0};
     last = r;
     return r;
 }
@@ -1834,7 +1865,7 @@ void relieve_memory(u32 wanted) {
         textures.erase(it);
         if (freed > 4ull * wanted && freed > (8u << 20)) break;
     }
-    if (kMeasure) LOG("[gx2] memory full (%u bytes wanted): textures %u KB -> %u KB, the vertex cache now %u KB\n", wanted, (u32)(tex_before >> 10), (u32)(tex_memory >> 10),
+    LOG("[gx2] memory full (%u bytes wanted): textures %u KB -> %u KB, the vertex cache now %u KB\n", wanted, (u32)(tex_before >> 10), (u32)(tex_memory >> 10),
         (u32)(vtx_cache_size >> 10));
 }
 
@@ -2837,16 +2868,29 @@ struct DrawTraceFrame {
     u64 frame;
     u32 count, overflow;
     std::array<DrawTraceState, DRAW_TRACE_CAPACITY> draws;
+    std::array<std::array<u32, FS_KEY_WORDS>, DRAW_TRACE_CAPACITY> keys;
+    std::array<u32, DRAW_TRACE_CAPACITY> key_words{};
 };
 DrawTraceFrame draw_trace_current{}, draw_trace_ready{};
 std::mutex draw_trace_mutex;
+std::atomic<bool> capture_materials{false};
 
 void trace_draw(const DrawState &ds, GX2PixelShader *ps, u64 vs) {
-    if (!draw_trace_enabled || st_flips % DRAW_TRACE_INTERVAL)
-        return;
+    focused_shader_key = 0;
+    const bool materials = capture_materials.load(std::memory_order_relaxed);
+    const bool list = (draw_trace_enabled || materials) && !(st_flips % DRAW_TRACE_INTERVAL);
+    const bool timing = shader_gpu_timing.load(std::memory_order_relaxed) &&
+                        live_gpu_timing.load(std::memory_order_relaxed);
+    if (!list && !timing) return;
     u32 words[FS_KEY_WORDS];
     const auto word_count = fs_key_words(ds, words);
     const u64 key = fnv64(words, word_count * sizeof(u32));
+    if (timing) {
+        const u32 filter = shader_timing_filter.load(std::memory_order_relaxed);
+        if (!filter) gt_mark(GT_SHADER, key);
+        else if (u32(key) == filter) focused_shader_key = key;
+    }
+    if (!list) return;
     u32 shader = MISSED;
     if (ps && generic_pixel_shaders.contains(ps)) shader = ds.lighting ? MISSED - 2 : MISSED - 1;
     else if (ps == ps_fallback_tex) shader = MISSED - 3;
@@ -2884,6 +2928,8 @@ void trace_draw(const DrawState &ds, GX2PixelShader *ps, u64 vs) {
         ++frame.overflow;
         return;
     }
+    frame.key_words[frame.count] = materials ? word_count : 0;
+    if (materials) std::copy_n(words, word_count, frame.keys[frame.count].begin());
     frame.draws[frame.count++] = state;
 }
 
@@ -2892,8 +2938,10 @@ void publish_draw_trace() {
     if (!frame.count)
         return;
     frame.frame = st_flips;
-    if (std::unique_lock lock(draw_trace_mutex, std::try_to_lock); lock.owns_lock())
+    if (std::unique_lock lock(draw_trace_mutex, std::try_to_lock); lock.owns_lock()) {
         draw_trace_ready = frame;
+        if (frame.key_words[0]) capture_materials.store(false, std::memory_order_relaxed);
+    }
     frame.count = frame.overflow = 0;
 }
 
@@ -3396,10 +3444,12 @@ bool gx2_draw(const Gx2Draw &d, const V4 *immediate) {
     lap(P_ATTR);
     GX2SetFetchShader(get_fetch(fk));
     const GX2PrimitiveMode mode = d.topology == 1 ? GX2_PRIMITIVE_MODE_TRIANGLE_STRIP : d.topology == 2 ? GX2_PRIMITIVE_MODE_TRIANGLE_FAN : GX2_PRIMITIVE_MODE_TRIANGLES;
+    if (focused_shader_key) gt_mark(GT_SHADER, focused_shader_key);
     if (d.indexed)
         GX2DrawIndexedEx(mode, draw_count, index_u16 ? GX2_INDEX_TYPE_U16_LE : GX2_INDEX_TYPE_U16, (void *)gpu_ip, 0, 1);
     else
         GX2DrawEx(mode, d.count, d.first, 1);
+    if (focused_shader_key) gt_mark(GT_OTHER, 0);
     lap(P_DRAW);
     st_draws++;
     if (immediate) st_immediate_draws++;
@@ -3782,6 +3832,7 @@ void begin_blit() {
 // has to get here before it sets up anything: decode_textures_first.
 u64 st_gpu_decodes;
 void gpu_decode(Tex &e, const u32 *rows) {
+    gt_mark(GT_DECODE, e.addr);
     GX2Surface &s = e.stage.surface;
     const u8 *src = pptr(e.addr);
     const u32 th = e.h / 8, row_bytes = s.width * 4, stride = s.pitch * 4, per_tile = stage_rows(e.fmt);
@@ -3825,6 +3876,7 @@ void gpu_decode(Tex &e, const u32 *rows) {
     }
     GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_COLOR_BUFFER | GX2_INVALIDATE_MODE_TEXTURE), e.t.surface.image, e.t.surface.imageSize);
     state_lost = true;
+    gt_mark(GT_OTHER, 0);
     st_gpu_decodes++;
 }
 
@@ -3961,22 +4013,15 @@ void to_screen(GX2ColorBuffer *from, GX2ScanTarget target) {
         visible[screen] = overlay;
     }
     if (to.surface.image && overlay) {
-        // Use the actual screen target, just like the working options menu.
-        // The copy above retains its clean picture. Scan out the overlay, then
-        // restore that picture in GPU command order so paused games stay clean.
-        // Native GX2CopySurface uses its own rendering state. Rebind our
-        // context after that copy, before the menu's small blit setup; Cemu's
-        // HLE copy does not reproduce this state change.
+        // The scanout copy already holds the clean picture. Draw on that
+        // disposable target so no full-screen restore copy is needed.
+        // Native GX2CopySurface changes GX2 state, so rebind before drawing.
         restore_context();
-        GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, from->surface.image, from->surface.imageSize);
-        if(chat_overlay) wiiu::draw_chat_on(from);
+        GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, to.surface.image, to.surface.imageSize);
+        if (chat_overlay) wiiu::draw_chat_on(&to);
 #ifdef RECOMP_RESUMABLE
-        if(saving_overlay) wiiu::draw_state_saving_on(from);
+        if (saving_overlay) wiiu::draw_state_saving_on(&to);
 #endif
-        GX2CopyColorBufferToScanBuffer(from, target);
-        GX2CopySurface(&to.surface, 0, 0, &from->surface, 0, 0);
-        GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, from->surface.image, from->surface.imageSize);
-        return;
     }
     GX2CopyColorBufferToScanBuffer(to.surface.image ? &to : from, target);
 }
@@ -4080,8 +4125,12 @@ void present() {
         ps_last_ds = nullptr;
     }
     if (g_settings.show_fps) draw_fps();
+    // Split the GPU timestamps without changing what is sent to either screen.
+    gt_mark(GT_PRESENT, GX2_SCAN_TARGET_TV);
     to_screen(tv_cb, GX2_SCAN_TARGET_TV);
+    gt_mark(GT_PRESENT, GX2_SCAN_TARGET_DRC);
     to_screen(drc_cb, GX2_SCAN_TARGET_DRC);
+    gt_mark(GT_PRESENT, 0);
     restore_context();
     GX2SwapScanBuffers();
     GX2Flush();
@@ -5471,6 +5520,12 @@ void gfx_thread_init() {
         top_rows = 1080;
         LOG("[gx2] top screen drawn at 1800x1080\n");
     }
+    // Pokémon X's measured scene spends more time validating and replacing
+    // cache entries than staging fresh vertex copies. Keep the live A/B switch.
+    if (g_game.program_id == 0x0004000000055D00ULL) {
+        use_vtx_cache = false;
+        LOG("[gx2] Pokémon X: vertex cache bypass enabled\n");
+    }
     if (has_darkmoon_profile()) {
         light_guard_experiment.store(true, std::memory_order_relaxed);
         copy_rect_experiment.store(true, std::memory_order_relaxed);
@@ -5493,7 +5548,7 @@ void gfx_thread_init() {
 bool gfx_ready() { return gfx_is_ready; }
 
 void gfx_report_draw_trace() {
-    DrawTraceFrame frame;
+    static DrawTraceFrame frame;  // card thread only; keep capture payload off its stack
     {
         std::lock_guard lock(draw_trace_mutex);
         if (!draw_trace_ready.count)
@@ -5505,6 +5560,18 @@ void gfx_report_draw_trace() {
              (unsigned long long)frame.frame, frame.count, frame.overflow);
     for (u32 i = 0; i < frame.count; ++i) {
         const auto &d = frame.draws[i];
+        if (frame.key_words[i]) {
+            static constexpr char hex[] = "0123456789abcdef";
+            char encoded[FS_KEY_WORDS * 8 + 1];
+            const auto *bytes = reinterpret_cast<const u8 *>(frame.keys[i].data());
+            const u32 size = frame.key_words[i] * sizeof(u32);
+            for (u32 j = 0; j < size; ++j) {
+                encoded[2 * j] = hex[bytes[j] >> 4];
+                encoded[2 * j + 1] = hex[bytes[j] & 15];
+            }
+            encoded[2 * size] = 0;
+            LOG("[material-key] %016llx %s\n", (unsigned long long)d.fs, encoded);
+        }
         OSReport("[3dii-u draw] %u vs=%016llx fs=%016llx ps=%08x rt=%08x/%08x %ux%u depth=%08x/%08x flags=%06x blend=%06x mask=%08x\n",
                  i, (unsigned long long)d.vs, (unsigned long long)d.fs, d.shader,
                  d.color, d.depth, d.width, d.height, d.depth_scale, d.depth_offset,
@@ -5964,8 +6031,8 @@ void draw_state_saving_on(GX2ColorBuffer *cb) {
     GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER,cb->surface.image,cb->surface.imageSize);
 }
 #endif
-// Render on the temporary scanout copy, then restore the clean picture. A
-// paused game therefore cannot retain an expired chat card in its borders.
+// Render on the temporary scanout copy so a paused game cannot retain an
+// expired chat card in its borders.
 static std::vector<std::string> border_chat;
 static screens::Rect border_chat_box;
 bool chat_visible() {
@@ -6915,6 +6982,9 @@ bool gfx_set(const char *name, u32 v) {
     else if (!strcmp(name, "indexcache") && v <= 3) index_range_experiment.store(v, std::memory_order_relaxed);
     else if (!strcmp(name, "nudge") && (v <= 50 || v == 100)) viewport_nudge_override.store(v == 100 ? -1 : (int)v, std::memory_order_relaxed);
     else if (!strcmp(name, "copyrect") && v <= 1) copy_rect_experiment.store(v != 0, std::memory_order_relaxed);
+    else if (!strcmp(name, "materialframe") && v <= 1) capture_materials.store(v != 0, std::memory_order_relaxed);
+    else if (!strcmp(name, "shaderfocus")) shader_timing_filter.store(v, std::memory_order_relaxed);
+    else if (!strcmp(name, "gpushaders") && v <= 1) shader_gpu_timing.store(v != 0, std::memory_order_relaxed);
     else if (!strcmp(name, "lightguard") && v <= 1) light_guard_experiment.store(v != 0, std::memory_order_relaxed);
     else if (!strcmp(name, "cputime") && v <= 1) g_cpu_timing.store(v != 0, std::memory_order_relaxed);
     else if (!strcmp(name, "gputime")) {  // the GPU's own time per pass (gt_mark), in the [prof] lines
@@ -7060,7 +7130,7 @@ static void write_report() {
         char line[400] = "";
         int w = 0;
         for (u32 i = 0; i < k && i < 12 && w < 360; i++) {
-            w += snprintf(line + w, sizeof line - w, " | %s %08x %.2f ms (%.1fx)", gt_kind_name[sum[i].kind], sum[i].tag, ms(sum[i].ticks), sum[i].count / n);
+            w += snprintf(line + w, sizeof line - w, " | %s %08llx %.2f ms (%.1fx)", gt_kind_name[sum[i].kind], (unsigned long long)sum[i].tag, ms(sum[i].ticks), sum[i].count / n);
         }
         LOG("[prof] GPU per flip: busy %.1f ms of %.1f ms, over %u flips%s\n", ms(gt_busy), ms(gt_span), (u32)gt_frames, line);
         gt_reset = true;

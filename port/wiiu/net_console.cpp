@@ -25,6 +25,7 @@
 
 #include "rt.h"
 #include "checkpoint.h"
+#include "shader_compile.h"
 #include "wiiu.h"
 
 namespace kernel {
@@ -336,6 +337,9 @@ bool run_command(int c, char *line) {
 #else
         LOG("[net-state] unavailable: this executable lacks checkpoint execution\n");
 #endif
+    } else if (!strcmp(line, "shader-cache clear")) {
+        LOG("[glsl-cache] %s\n", gpu::request_shader_cache_clear()
+            ? "Clear queued on shader compiler thread." : "Shader compiler unavailable.");
     } else if (!strcmp(word, "stats")) {
         wiiu::gfx_report();  // counters and any enabled GPU timestamps, published between frames
     } else if (!strcmp(word, "st")) {

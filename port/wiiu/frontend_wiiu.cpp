@@ -426,6 +426,7 @@ static void load_overlay_combo() {
             std::string_view chord(data, size);
             while (!chord.empty() && (chord.back() == '\n' || chord.back() == '\r')) chord.remove_suffix(1);
             overlay_combo = menu_shortcut::parse(chord, buttons);
+            if (overlay_combo == (VPAD_BUTTON_ZL | VPAD_BUTTON_ZR)) overlay_combo = 0;
         }
         fclose(f);
     }
@@ -433,7 +434,7 @@ static void load_overlay_combo() {
 
 static bool overlay_pressed(u32 down, u32 held) {
     if (overlay_combo) return menu_shortcut::pressed(overlay_combo, down, held);
-    return (down & VPAD_BUTTON_STICK_L) || menu_shortcut::pressed(VPAD_BUTTON_ZL | VPAD_BUTTON_ZR, down, held);
+    return (down & VPAD_BUTTON_STICK_L) != 0;
 }
 
 // 3DS button bits as hid.cpp expects them: A B Select Start Right Left Up Down R L X Y

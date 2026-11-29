@@ -462,6 +462,11 @@ void RoomClient::Run(Config config, u32 generation) {
     }
     server->roundTripTime = kConnectRttMs;
     server->roundTripTimeVariance = 0;
+#ifdef __WIIU__
+    // Give a brief interruption time to recover before destroying the guest
+    // lobby. Keep the usual retry limit and upper timeout.
+    enet_peer_timeout(server, ENET_PEER_TIMEOUT_LIMIT, 10000, ENET_PEER_TIMEOUT_MAXIMUM);
+#endif
     // Wait for the ENet-level connection (in slices so that Stop() stays responsive). A socket that fails at once does
     // not turn this into a spin: the pauses of the main loop apply (ServiceErrorPauseMs), and the errno is kept.
     bool connected = false;
@@ -553,6 +558,7 @@ void RoomClient::Run(Config config, u32 generation) {
     u64 round_start = platform::NowTicks();
     bool pause_noted = false; // the pause of this round is already known (it was in the service call)
     u32 datagrams_seen = client->totalReceivedPackets; // (for the probe below: has the room said anything since the last round?)
+    u64 last_datagram_ms = azl_ticks_to_ms(round_start);
     u64 last_probe_ms = 0;
     u32 errors_in_a_row = 0;     // socket errors of enet_host_service() since the last call that worked ...
     u64 error_episode_ms = 0;    // ... and when the first of them was
@@ -720,6 +726,7 @@ void RoomClient::Run(Config config, u32 generation) {
             // retry did - and a ping the room answers stops ENet's count of the silence before its next check gives the room up.
             datagrams_seen = client->totalReceivedPackets;
             const u64 now_ms = azl_ticks_to_ms(service_end);
+            last_datagram_ms = now_ms;
             if (server->state == ENET_PEER_STATE_CONNECTED &&
                 ShouldProbeRoom(client->serviceTime, server->earliestTimeout, now_ms, last_probe_ms)) {
                 enet_peer_ping(server);
@@ -848,6 +855,11 @@ void RoomClient::Run(Config config, u32 generation) {
                 break;
             }
             case ENET_EVENT_TYPE_DISCONNECT:
+                Log("net: ENet disconnected (event data %u, last inbound UDP %lu ms ago, received %u, sent %u)",
+                    static_cast<unsigned>(event.data),
+                    static_cast<unsigned long>(azl_ticks_to_ms(service_end) - last_datagram_ms),
+                    static_cast<unsigned>(client->totalReceivedPackets),
+                    static_cast<unsigned>(client->totalSentPackets));
                 fail(Error::LostConnection);
                 keep_running = false;
                 break;

@@ -506,12 +506,12 @@ class Controller:
 
     def command(self, action, note=""):
         with self.lock:
-            if action in ('state-save', 'state-load', 'state-status', 'game-pause', 'game-resume', 'game-speed', 'fallback-rendering', 'game-input', 'game-menu', 'game-relaunch'):
+            if action in ('state-save', 'state-load', 'state-status', 'game-pause', 'game-resume', 'game-speed', 'fallback-rendering', 'game-input', 'game-menu', 'game-relaunch', 'shader-cache-clear'):
                 if not self.runtime_receiver or not self.runtime_receiver.is_alive() or not self.recorder.runtime_connected:
                     raise RuntimeError("Connect to the running game's debugger first.")
                 commands = {'state-save': 'state save', 'state-load': 'state load', 'state-status': 'state status',
                             'game-pause': 'set pause 1', 'game-resume': 'set pause 0',
-                            'game-menu': 'quit', 'game-relaunch': 'relaunch'}
+                            'shader-cache-clear': 'shader-cache clear', 'game-menu': 'quit', 'game-relaunch': 'relaunch'}
                 if action == 'game-speed': command = 'set speed ' + note
                 elif action == 'game-input': command = 'in ' + note
                 elif action == 'fallback-rendering':
@@ -866,6 +866,8 @@ def gui(controller, hotkey_enabled):
                 message.set(f"Graphics glitch marked ({result['markers']})")
             elif action in ('state-save', 'state-load', 'state-status', 'game-pause', 'game-resume'):
                 message.set("Debug request queued; completion and state results appear in the runtime log.")
+            elif action == "shader-cache-clear":
+                message.set("Shader cache clear requested. Check the runtime log before restarting the game.")
             elif action == "diagnose":
                 message.set("Capturing performance for 10 seconds; results go to this session.")
             else:
@@ -893,6 +895,8 @@ def gui(controller, hotkey_enabled):
     for label, action in (("Save state", "state-save"), ("Load state", "state-load"), ("State status", "state-status"),
                           ("Pause (menu)", "game-pause"), ("Resume", "game-resume")):
         ttk.Button(debug_buttons, text=label, command=lambda a=action: act(a)).pack(side="left", padx=(0, 6))
+    ttk.Button(panel, text="Clear cached shaders for this build",
+               command=lambda: act("shader-cache-clear")).pack(anchor="w", pady=(0, 4))
     speed_choice = tk.StringVar(value="100")
     speed_box = ttk.Combobox(debug_buttons, textvariable=speed_choice, values=("100", "200", "400"), state="readonly", width=5)
     speed_box.pack(side="left")
@@ -996,7 +1000,7 @@ def main():
     parser.add_argument("--output", type=Path, default=DEFAULT_DIR)
     parser.add_argument("--no-hotkeys", action="store_true")
     parser.add_argument("--no-screenshots", action="store_true")
-    parser.add_argument("--control", choices=("status", "connect", "disconnect", "start", "stop", "toggle", "mark", "runtime", "renderer", "aroma", "target", "diagnose", "screenshots", "state-save", "state-load", "state-status", "game-pause", "game-resume", "game-speed", "fallback-rendering", "game-input", "game-menu", "game-relaunch"))
+    parser.add_argument("--control", choices=("status", "connect", "disconnect", "start", "stop", "toggle", "mark", "runtime", "renderer", "aroma", "target", "diagnose", "screenshots", "state-save", "state-load", "state-status", "game-pause", "game-resume", "game-speed", "fallback-rendering", "game-input", "game-menu", "game-relaunch", "shader-cache-clear"))
     parser.add_argument("--note", default="")
     args = parser.parse_args()
     if args.control:

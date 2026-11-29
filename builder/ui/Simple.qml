@@ -275,7 +275,7 @@ ApplicationWindow {
                     visible: app.gameMenu
                     Label { text: "Overlay shortcut:" }
                     OverlayShortcut { builder: app }
-                    Label { visible: !app.menuShortcut; text: "L Stick or ZL + ZR" }
+                    Label { visible: !app.menuShortcut; text: "L Stick" }
                 }
                 RowLayout {
                     Label { text: "Start-up screens:" }

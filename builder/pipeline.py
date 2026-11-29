@@ -200,7 +200,8 @@ def valid_menu_shortcut(value):
     if not isinstance(value, str):
         return False
     buttons = value.split('+')
-    return len(buttons) == 2 and buttons[0] != buttons[1] and all(button in MENU_BUTTONS for button in buttons)
+    return (len(buttons) == 2 and buttons[0] != buttons[1]
+            and set(buttons) != {'ZL', 'ZR'} and all(button in MENU_BUTTONS for button in buttons))
 
 
 def make_title(game_dir, out, info, art=None, icon_art=None, style='picture', released='', case_scan=False, pad_bezel=None, pad_art=None,

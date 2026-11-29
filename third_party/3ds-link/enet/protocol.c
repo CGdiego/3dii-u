@@ -1544,6 +1544,12 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
                ((1u << (outgoingCommand -> sendAttempts - 1)) >= peer -> timeoutLimit &&
                  ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout) >= peer -> timeoutMinimum)))
        {
+#ifdef __WIIU__
+          extern void azl_c_log (const char *, ...);
+          azl_c_log ("net: reliable transport timed out after %u ms without an ACK (RTT %u ms, retry %u)",
+                     (unsigned) ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> earliestTimeout),
+                     (unsigned) peer -> roundTripTime, (unsigned) outgoingCommand -> sendAttempts);
+#endif
           enet_protocol_notify_disconnect (host, peer, event);
 
           return 1;
@@ -1974,7 +1980,7 @@ enet_protocol_send_outgoing_commands (ENetHost * host, ENetEvent * event, int ch
           return -1;
 
         host -> totalSentData += sentLength;
-        host -> totalSentPackets ++;
+        if (sentLength > 0) host -> totalSentPackets ++;
 
         if (azlAckCommands > 0)
         {

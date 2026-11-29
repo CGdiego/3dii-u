@@ -1274,7 +1274,7 @@ ApplicationWindow {
                         enabled: !win.busy
                         label: "Overlay shortcut"
                         sub: app.menuShortcut ? "Press both buttons together. Applies to new builds."
-                                              : "Default: click the left stick or press ZL + ZR. Applies to new builds."
+                                              : "Default: click the left stick. Applies to new builds."
                         OverlayShortcut { builder: app }
                     }
                     CardRow {

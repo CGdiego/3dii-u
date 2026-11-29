@@ -42,6 +42,7 @@ struct Job {
     u32 tries = 0;  // compiles that came back hollow (compile_thread)
 };
 OSMutex mutex;
+std::atomic<bool> clear_cache_requested{false};
 std::deque<Job> jobs;
 std::vector<CompileDone> done;
 std::unordered_set<u64> known;  // asked for once: the cache and a live miss may name the same shader
@@ -151,7 +152,20 @@ int compile_thread(int, void *) {
             }
         }
     };
+    bool persist = true;
     for (;;) {
+        if (clear_cache_requested.exchange(false)) {
+            // Serialize the reset with cache_append on the compiler thread.
+            // Keep the current session's programs usable and the next boot cold.
+            wiiu::PhysicalFile file;
+            if (file.open(cache_path(), "w")) {
+                file.close();
+                persist = false;
+                LOG("[glsl-cache] Current shader cache cleared. Restart the game for a cold shader run.\n");
+            } else {
+                LOG("[glsl-cache] Could not clear the current shader cache. Check SD access.\n");
+            }
+        }
         Job j;
         OSLockMutex(&mutex);
         const bool any = !jobs.empty();
@@ -217,7 +231,7 @@ int compile_thread(int, void *) {
         }
         resources = (resources & ~0xFFu) | registers;
         LOG("[glsl] %s %016llx requires %u ordinary registers\n", j.vs ? "vertex" : "pixel", (unsigned long long)j.key, registers);
-        if (!j.cached) cache_append(j);
+        if (!j.cached && persist) cache_append(j);
         OSLockMutex(&mutex);
         done.push_back(d);
         OSUnlockMutex(&mutex);
@@ -229,6 +243,12 @@ int compile_thread(int, void *) {
 bool shader_cache_io_stalled(OSTime timeout) {
     const u32 start = cache_io_since_ms.load(std::memory_order_acquire);
     return start && (u32)((u32)OSTicksToMilliseconds(OSGetSystemTime()) - (start - 1)) > (u32)OSTicksToMilliseconds(timeout);
+}
+
+bool request_shader_cache_clear() {
+    if (!compiler) return false;
+    clear_cache_requested.store(true);
+    return true;
 }
 
 bool shader_compile_on() { return compiler != nullptr; }

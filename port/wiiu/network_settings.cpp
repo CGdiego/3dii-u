@@ -9,10 +9,14 @@
 #include <mutex>
 #include <optional>
 #include <condition_variable>
-#include <filesystem>
+#include <cerrno>
+#include <sys/stat.h>
 namespace wiiu::network {
 namespace {
+constexpr const char *directory = "fs:/vol/external01/3dii-u";
 constexpr const char *path = "fs:/vol/external01/3dii-u/multiplayer-room.txt";
+constexpr const char *temporary = "fs:/vol/external01/3dii-u/multiplayer-room.txt.tmp";
+constexpr const char *backup = "fs:/vol/external01/3dii-u/multiplayer-room.txt.bak";
 enum class Action { Apply, Browse, Join, Ping, Disconnect, Save };
 struct Command { Action action; Config config; Room room; std::string password; unsigned serial; };
 struct State {
@@ -24,16 +28,49 @@ struct State {
     unsigned serial = 0; azl::platform::Thread worker;
 };
 State &state() { static State *s = new State; return *s; }
+bool storage_error(const char *step, int error) {
+    OSReport("[network settings] SD %s failed (errno %d)\n", step, error);
+    return false;
+}
+
 bool persist(const Config &c) {
-    std::error_code error;
-    std::filesystem::create_directories("fs:/vol/external01/3dii-u", error);
-    if (error) return false;
-    std::ofstream f(std::string(path) + ".tmp", std::ios::binary | std::ios::trunc);
-    const auto text = serialize(c); f.write(text.data(), text.size()); f.flush(); f.close();
-    if (!f) { std::remove((std::string(path) + ".tmp").c_str()); return false; }
-    if (std::rename((std::string(path) + ".tmp").c_str(), path) != 0) {
-        std::remove((std::string(path) + ".tmp").c_str()); return false;
+    if (mkdir(directory, 0777) != 0 && errno != EEXIST)
+        return storage_error("create directory", errno);
+
+    // Keep any recovery copy until the replacement is published.
+    struct stat info{};
+    const bool exists = stat(path, &info) == 0;
+    if (!exists && errno != ENOENT) return storage_error("inspect config", errno);
+    if (exists && std::remove(backup) != 0 && errno != ENOENT)
+        return storage_error("remove stale backup", errno);
+
+    const auto text = serialize(c);
+    FILE *f = std::fopen(temporary, "wb");
+    if (!f) return storage_error("open temporary config", errno);
+    const bool wrote = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    const int write_error = wrote ? 0 : errno;
+    const int closed = std::fclose(f);
+    if (!wrote || closed != 0) {
+        const int error = wrote ? errno : write_error;
+        std::remove(temporary);
+        return storage_error("write temporary config", error);
     }
+
+    // Wii U SD rename needs a vacant destination.
+    if (exists && std::rename(path, backup) != 0) {
+        const int error = errno;
+        std::remove(temporary);
+        return storage_error("back up config", error);
+    }
+    if (std::rename(temporary, path) != 0) {
+        const int error = errno;
+        if (exists && std::rename(backup, path) != 0)
+            storage_error("restore backup", errno);
+        std::remove(temporary);
+        return storage_error("publish config", error);
+    }
+    if (std::remove(backup) != 0 && errno != ENOENT)
+        storage_error("remove backup", errno);
     return true;
 }
 void queue(Action action, const Config &c, const Room &r = {}, const std::string &password = {}) {
@@ -125,6 +162,12 @@ bool initialize_sockets() {
 void initialize() {
     auto &s=state(); Config c; std::string error;
     std::ifstream f(path,std::ios::binary);
+    if (!f.is_open()) {
+        // Keep the last settings when a previous update lost power mid-rename.
+        f.open(backup, std::ios::binary);
+        if (f.is_open() && std::rename(backup, path) != 0)
+            storage_error("recover config", errno);
+    }
     std::string text;
     if (f) { char bytes[32769];f.read(bytes,sizeof bytes);text.assign(bytes,f.gcount()); }
     const bool missing=!f.is_open();

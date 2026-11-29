@@ -215,3 +215,31 @@ subnet layout is outside the scan's bounded range.
 
 The discovery path found the user's real Wii U in under one second during the
 November 27, 2026 test. This does not establish detection on every router/VLAN.
+
+### Generated shader cache and shader timing
+
+**Clear cached shaders for this build** clears the running title's generated SD
+cache for the current shipped shader set. Check the runtime log for completion,
+then restart the game for a cold run. The compiler keeps current shaders in
+memory and suspends cache writes until restart. Save data, shader observations,
+and shipped shader files stay in place. This requires an updated game runtime.
+
+For a short GPU sample, send `set gputime 1`, `set gpushaders 1`, then
+`stats`. The report groups consecutive draws by fragment state and prints the
+full state key, which can be matched to `fs=` in draw traces. Timestamps are
+bounded per frame. They measure command intervals and include shader setup,
+so use them to find expensive groups before a focused comparison. Send
+`set gpushaders 0` and `set gputime 0` afterward.
+
+For a single material sample, send `set materialframe 1`. The card thread
+publishes the next sampled frame's fragment keys in the runtime log. Export
+them with `python tools/extract_material_keys.py runtime.log fragment-states.bin`.
+The sample is capped at 64 distinct draw states. Check the draw-trace omission
+count before treating it as full scene coverage.
+
+For targeted native draw timing, send `set shaderfocus N` with the decimal
+value of the last eight hex digits of the fragment key, then enable
+`gputime` and `gpushaders`. The report identifies the full key, and
+texture decode intervals appear separately. Reset the filter with
+`set shaderfocus 0`. This captures a live sample rather than a deterministic
+GPU replay and does not retain the frame's textures or geometry.

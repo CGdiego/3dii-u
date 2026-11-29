@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <filesystem>
 #include <chrono>
@@ -396,6 +397,42 @@ static void build_romfs_index() {
     std::sort(romfs_index.begin(), romfs_index.end(), [](auto &a, auto &b) { return a.off < b.off; });
 }
 
+#ifdef __WIIU__
+// Hold the first read of each Mario Kart 7 music stream in memory.
+struct StreamHeader {
+    u64 offset;
+    std::array<u8, 64> bytes;
+};
+static std::vector<StreamHeader> track_music_headers;
+
+static void preload_track_music_headers() {
+    if ((g_game.program_id & ~0xffULL) != 0x0004000000030800ULL) return;
+    const u64 started = real_ns();
+    for (const auto &f : romfs_index) {
+        if (!f.path.starts_with("/Sound/stream/") || !f.path.ends_with(".bcstm")) continue;
+        if (track_music_headers.size() == 128) break;
+        StreamHeader header{f.off, {}};
+        if (f.size >= header.bytes.size() &&
+            romfs_read_at(header.bytes.data(), header.bytes.size(), f.off) == (ssize_t)header.bytes.size())
+            track_music_headers.push_back(header);
+    }
+    LOG("[romfs-cache] Mario Kart 7 preloaded %u music stream headers in %llu ms\n",
+        (unsigned)track_music_headers.size(), (unsigned long long)((real_ns() - started) / 1000000));
+}
+
+static bool read_track_music_header(void *dst, u64 offset, u32 size) {
+    if (size > 64 || track_music_headers.empty()) return false;
+    auto it = std::upper_bound(track_music_headers.begin(), track_music_headers.end(), offset,
+        [](u64 at, const StreamHeader &header) { return at < header.offset; });
+    if (it == track_music_headers.begin()) return false;
+    --it;
+    const u64 inside = offset - it->offset;
+    if (inside > it->bytes.size() - size) return false;
+    memcpy(dst, it->bytes.data() + inside, size);
+    return true;
+}
+#endif
+
 // a RomFS file by path ("/LayoutData/x.szs"), empty if missing (host side: HUD icons)
 static std::mutex romfs_mtx;
 static bool open_romfs() {
@@ -414,6 +451,9 @@ static bool open_romfs() {
     }
 #endif
     build_romfs_index();
+#ifdef __WIIU__
+    preload_track_music_headers();
+#endif
     return true;
 }
 
@@ -646,6 +686,10 @@ struct FileSession : Service {
                 log_romfs_read(base + off);
                 if (off >= size) n = 0;
 #ifdef __WIIU__
+                else if (read_track_music_header(gptr(dst), base + off, (u32)std::min<u64>(len, size - off))) {
+                    n = (s64)std::min<u64>(len, size - off);
+                    cached = true;
+                }
                 else if (wiiu::direct_read(gptr(dst), (u32)std::min<u64>(len, size - off), base + off, &cached)) n = (s64)std::min<u64>(len, size - off);
 #endif
                 else n = pread(romfs_fd, gptr(dst), (size_t)std::min<u64>(len, size - off), (off_t)(base + off));
@@ -681,6 +725,10 @@ struct FileSession : Service {
                 const u64 wait_ns = romfs_read_delay(ipc, len, spent_ns, cached);
 #ifdef __WIIU__
                 report_read_timing(len, io_ns, spent_ns, wait_ns);
+                if (io_ns >= 16000000 && wiiu::av_timing_enabled())
+                    LOG("[fs-slow] RomFS offset %llx length %u returned %lld native %llu us cached %u\n",
+                        (unsigned long long)(base + off), len, (long long)n,
+                        (unsigned long long)(io_ns / 1000), (unsigned)cached);
 #endif
             }
             if (extdata) {
