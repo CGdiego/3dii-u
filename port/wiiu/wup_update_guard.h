@@ -13,6 +13,14 @@ inline bool marker(FILE *file, char (&id)[65]) {
         if (!((bytes[i]>='0' && bytes[i]<='9') || (bytes[i]>='a' && bytes[i]<='f'))) return false;
     std::memcpy(id, bytes, 64); id[64]=0; return true;
 }
+inline bool has_base_marker(const std::string& content) {
+    FILE* file = std::fopen((content + "/3dii-base-id.txt").c_str(), "rb");
+    if (!file) return false;
+    char id[65]{};
+    const bool valid = marker(file, id);
+    std::fclose(file);
+    return valid;
+}
 inline Match check(const std::string &content) {
     FILE *expected = std::fopen((content+"/3dii-update-base-id.txt").c_str(), "rb");
     if (!expected) return Match::Standalone; // old/full titles have no update requirement

@@ -1306,7 +1306,8 @@ int main(int argc, char **argv) {
     const auto update_match = wiiu::wup_update::check(CONTENT_DIR);
     if (update_match == wiiu::wup_update::Match::Invalid || update_match == wiiu::wup_update::Match::WrongBase)
         report_stuck("This WUP update does not match the installed base. Install the matching full base and update on the same device. Your saves have not been replaced.");
-    if (update_match == wiiu::wup_update::Match::Matched) wiiu::clear_own_update_requirement();
+    if (update_match == wiiu::wup_update::Match::Matched || wiiu::wup_update::has_base_marker(CONTENT_DIR))
+        wiiu::clear_own_update_requirement();
     start_mark(last_note);  // what the save storage said
     stage("system up");
     // A physical SD marker enables the lightweight console independently of the

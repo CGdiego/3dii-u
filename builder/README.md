@@ -71,7 +71,7 @@ The preceding binary-only path passed repeated real Wii U installation tests.
 The new manifest/startup guard and binary + shader path still need a hardware
 comparison; host tests cover matching/mismatched assets and native update layout.
 
-On launch, a matching native WUP update attempts to clear the running title's
+On launch, new native WUP bases and matching updates attempt to clear the running title's
 remembered minimum version on Aroma. The runtime uses the running title ID to
 limit edits to that base and its update, and verifies each write by reading
 it back. An already blocked base must first be launched with a matching update
