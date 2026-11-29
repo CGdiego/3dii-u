@@ -9,6 +9,7 @@
 
 #ifdef __WIIU__
 #include <coreinit/time.h>
+#include <nn/act/client_cpp.h>
 #endif
 
 namespace kernel {
@@ -18,17 +19,26 @@ int g_system_language = -1;
 u64 cfg_console_id() {
     constexpr u64 legacy_id = 0x0000123456789ABCULL;
 #ifdef __WIIU__
-    if (g_game.program_id == 0x0004000000030800ULL) {
-        // Generate once per process so CFG, UDS and Download Play agree on
-        // the identity even if the player leaves and rejoins a lobby.
-        static const u64 session_id = [] {
-            const u64 id = static_cast<u64>(OSGetTime()) & 0x0000FFFFFFFFFFFFULL;
-            return id && id != legacy_id ? id : legacy_id + 1;
-        }();
-        return session_id;
-    }
-#endif
+    // Prefer the device hash so CFG, UDS and Download Play agree across launches.
+    // Use a session identity when the account service cannot supply a device hash.
+    static const u64 session_id = [] {
+        alignas(u64) char device_hash[nn::act::DeviceHashSize]{};
+        if (nn::act::Initialize().IsSuccess()) {
+            const bool has_device_hash = nn::act::GetDeviceHash(device_hash).IsSuccess();
+            nn::act::Finalize();
+            if (has_device_hash) {
+                u64 id = 0;
+                for (unsigned char byte : device_hash) id = (id << 8) | byte;
+                if (id && id != legacy_id) return id;
+            }
+        }
+        const u64 id = static_cast<u64>(OSGetTime()) & 0x0000FFFFFFFFFFFFULL;
+        return id && id != legacy_id ? id : legacy_id + 1;
+    }();
+    return session_id;
+#else
     return legacy_id;
+#endif
 }
 
 u32 cfg_languages() { return regions_languages(g_game.regions); }
