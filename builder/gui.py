@@ -371,6 +371,9 @@ class App(QObject):
     buildText, buildCustom = _p(str, 'buildText'), _p(bool, 'buildCustom')
     outputFormat, homebrewParts = _p(str, 'outputFormat'), _p(str, 'homebrewParts')
     wupUpdateParts = _p(str, 'wupUpdateParts')
+    wupBaseVersion = _p(int, 'wupBaseVersion')
+    wupUpdateVersion = _p(int, 'wupUpdateVersion')
+    maxWupUpdateVersion = Property(int, lambda self: pipeline.wup_update.MAX_UPDATE_VERSION, constant=True)
     wupBaseText = _p(str, 'wupBaseText')
     hasWupBase = _p(bool, 'hasWupBase')
     target, destText, cards = _p(str, 'target'), _p(str, 'destText'), _p('QVariantList', 'cards')
@@ -413,7 +416,10 @@ class App(QObject):
         system_locale = QLocale.system()
         self.system_language = pipeline.language_for_locale(next(iter(system_locale.uiLanguages()), system_locale.name()))
         shortcut = self.st.get('menu_shortcut')
-        self._s = dict(hasGame=False, gameName='', gameLanguage='', language='', languages=[f'System ({self.system_language})', *pipeline.LANGUAGES], maker='', badge='', known=False, icon='', meta='',
+        saved_version = self.st.get('wup_update_version')
+        if type(saved_version) is not int or not 1 <= saved_version <= pipeline.wup_update.MAX_UPDATE_VERSION:
+            saved_version = pipeline.wup_update.UPDATE_VERSION
+        self._s = dict(wupBaseVersion=pipeline.wup_update.BASE_VERSION, wupUpdateVersion=saved_version, hasGame=False, gameName='', gameLanguage='', language='', languages=[f'System ({self.system_language})', *pipeline.LANGUAGES], maker='', badge='', known=False, icon='', meta='',
                        menuStyle='classic' if self.st.get('menu_style') == 'classic' else 'new',
                        menuShortcut=shortcut if pipeline.valid_menu_shortcut(shortcut) else '',
                        note='Pick one of your 3DS games to start. The builder reads its name and icon, and asks about its update and DLC.',
@@ -1100,6 +1106,18 @@ class App(QObject):
         self.set(wupUpdateParts=value)
         save_settings(self.st)
 
+    @Slot(int)
+    def setWupBaseVersion(self, value):
+        if self._s['building'] or not 0 <= value <= pipeline.wup_update.MAX_UPDATE_VERSION: return
+        self.set(wupBaseVersion=value)
+
+    @Slot(int)
+    def setWupUpdateVersion(self, value):
+        if self._s['building'] or not 1 <= value <= pipeline.wup_update.MAX_UPDATE_VERSION: return
+        self.st['wup_update_version'] = value
+        self.set(wupUpdateVersion=value)
+        save_settings(self.st)
+
     @Slot()
     def chooseWupBase(self):
         if self._s['building']: return
@@ -1410,8 +1428,11 @@ class App(QObject):
         argv += ['--game', self.game.path, '--output-format', self._s['outputFormat'],
                  '--card' if self._s['target'] == 'card' else '--out', dest, '--keys', self.st['keys']]
         if self._s['outputFormat'] != 'homebrew': argv += ['--otp', self.st['otp']]
-        if self._s['outputFormat'] == 'wup-update':
-            argv += ['--wup-update-parts', self._s['wupUpdateParts']]
+        if self._s['outputFormat'] == 'wup':
+            argv += ['--wup-base-version', str(self._s['wupBaseVersion'])]
+        elif self._s['outputFormat'] == 'wup-update':
+            argv += ['--wup-update-parts', self._s['wupUpdateParts'],
+                     '--wup-update-version', str(self._s['wupUpdateVersion'])]
             argv += ['--wup-base-manifest', manifest]
         elif self._s['outputFormat'] == 'homebrew': argv += ['--homebrew-parts', self._s['homebrewParts']]
         system = self.st.get('system', '')

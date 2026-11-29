@@ -317,6 +317,8 @@ def main():
     ap.add_argument('--otp')
     ap.add_argument('--output-format', choices=('wup','wup-update','homebrew'), default='wup')
     ap.add_argument('--wup-update-parts', choices=wup_update.PARTS, default='both')
+    ap.add_argument('--wup-base-version', type=int, default=wup_update.BASE_VERSION)
+    ap.add_argument('--wup-update-version', type=int, default=wup_update.UPDATE_VERSION)
     ap.add_argument('--wup-base-manifest', help='matching .base.json saved beside the original full WUP build')
     ap.add_argument('--homebrew-parts', choices=homebrew.PARTS, default='full')
     ap.add_argument('--card', help='an SD card: WUPs go in install, full Homebrew in wiiu/apps, update exports in wiiu/3dii-u/updates')
@@ -342,6 +344,10 @@ def main():
                                                         'its code and shaders (tools/check_ports.py --cold)')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) // 2))
     a = ap.parse_args()
+    if a.output_format == 'wup' and not 0 <= a.wup_base_version <= wup_update.MAX_UPDATE_VERSION:
+        ap.error(f'WUP base version must be between 0 and {wup_update.MAX_UPDATE_VERSION}')
+    if a.output_format == 'wup-update' and not 1 <= a.wup_update_version <= wup_update.MAX_UPDATE_VERSION:
+        ap.error(f'WUP update version must be between 1 and {wup_update.MAX_UPDATE_VERSION}')
     if a.output_format == 'wup-update' and not a.wup_base_manifest:
         ap.error('WUP updates require --wup-base-manifest with the .base.json from the full WUP installed on the Wii U.')
     if a.menu_shortcut is not None and not valid_menu_shortcut(a.menu_shortcut):
@@ -770,9 +776,10 @@ def build(a):
         app_xml = ET.parse(os.path.join(title,'code','app.xml'))
         base_id = app_xml.findtext('title_id')
         base_version = int(app_xml.findtext('title_version'),16)
-        version, now = wup_update.update_build_info()
+        _, now = wup_update.update_build_info()
+        version = a.wup_update_version
         if base_version>version:
-            fail('This base version exceeds the fixed native update version. Use a matching base made with this Builder.')
+            fail('The selected update version is lower than the base title version.')
         update_title = os.path.join(out,'update')
         try:
             wup_update.make_update(title,update_title,a.wup_update_parts,version,now,base_manifest=selected_manifest,inputs=input_summary,contract=wup_update.shader_contract(ROOT))
@@ -782,6 +789,7 @@ def build(a):
         print(f'Native WUP update: {base_id}, version {version}, built {now.isoformat()}',flush=True)
 
     if not is_update:
+        wup_update.set_base_version(title, a.wup_base_version)
         pending_manifest = os.path.join(out,'base-manifest.json')
         base_record = wup_update.remember_base(pending_manifest,title,int(info['title_id'],16),inputs=input_summary,root=ROOT)
     pack_wup(a.otp, title, wup)

@@ -11,7 +11,9 @@ import xml.etree.ElementTree as ET
 
 # Manual WUP reinstalls with changed content IDs were verified on hardware
 # while keeping native version 5. Timestamps label builds, never order updates.
-UPDATE_VERSION = 5
+BASE_VERSION = 0
+UPDATE_VERSION = 1
+MAX_UPDATE_VERSION = 65535
 PARTS = ('binary', 'both')
 APP_TYPE = '0800001B'
 
@@ -97,6 +99,19 @@ def write_manifest(path, record):
     finally: temporary.unlink(missing_ok=True)
 
 
+def set_base_version(title, version):
+    if not 0 <= version <= MAX_UPDATE_VERSION:
+        raise ValueError('WUP base version must be between 0 and 65535')
+    for relative, value in [('code/app.xml', f'{version:04X}'), ('meta/meta.xml', str(version))]:
+        path = Path(title)/relative
+        document = ET.parse(path)
+        node = document.find('title_version')
+        if node is None:
+            raise ValueError(f'Missing title_version in {relative}')
+        node.text = value
+        document.write(path, encoding='utf-8', xml_declaration=True)
+
+
 def remember_base(path, title, base_id, *, inputs=None, contract=None, root=None):
     """Register the actual assets and base shaders; call before packing the base."""
     native_base_id(base_id)
@@ -105,6 +120,7 @@ def remember_base(path, title, base_id, *, inputs=None, contract=None, root=None
         raise ValueError('The full base game assets and shaders are required for an update manifest')
     record = dict(format=MANIFEST_VERSION, base_title_id=f'{base_id:016X}', content=content,
                   inputs=inputs or {}, shader_contract=contract or shader_contract(root))
+    record['base_version'] = int(ET.parse(Path(title)/'code/app.xml').findtext('title_version'), 16)
     record['identity'] = _identity(record)
     (Path(title)/'content'/BASE_MARKER).write_bytes((record['identity']+'\n').encode('ascii'))
     write_manifest(path, record)
@@ -115,6 +131,8 @@ def read_manifest(path, base_id):
     try:
         record = json.loads(Path(path).read_text(encoding='utf-8'))
         if record['format'] != MANIFEST_VERSION or int(record['base_title_id'],16) != base_id: raise ValueError()
+        base_version = record.get('base_version', BASE_VERSION)
+        if type(base_version) is not int or not 0 <= base_version <= MAX_UPDATE_VERSION: raise ValueError()
         content = record['content']
         if not isinstance(content,dict) or not content: raise ValueError()
         for name, info in content.items():
@@ -181,7 +199,7 @@ def make_update(source, destination, parts='both', version=None, now=None, *, ba
     if parts not in PARTS: raise ValueError('Choose binary or binary + shaders')
     now = now or datetime.now(timezone.utc)
     if version is None: version=UPDATE_VERSION
-    if not 0 <= version <= 65535: raise ValueError('Wii U versions range from 0 to 65535')
+    if not 0 <= version <= MAX_UPDATE_VERSION: raise ValueError('Wii U versions range from 0 to 65535')
     source, destination = Path(source), Path(destination)
     if destination.resolve()==source.resolve() or source.resolve() in destination.resolve().parents or destination.resolve() in source.resolve().parents:
         raise ValueError('Update and base title folders must be separate')
@@ -197,6 +215,8 @@ def make_update(source, destination, parts='both', version=None, now=None, *, ba
     if parts=='both' and not all((source/'content'/n).is_file() for n in ('shaders.gsh','shaders.idx')):
         raise ValueError('A shader update requires both shaders.gsh and shaders.idx')
     record = read_manifest(base_manifest, base)
+    if version < record.get('base_version', BASE_VERSION):
+        raise ValueError('The selected update version is lower than the installed base version in the manifest.')
     verify_base(source, record, parts, inputs=inputs, contract=contract)
     update = base | (0xe<<32)
     now = now or datetime.now(timezone.utc)
@@ -232,7 +252,7 @@ def make_update(source, destination, parts='both', version=None, now=None, *, ba
         (out/'content/menu_enabled.txt').write_bytes(enabled_value+b'\n')
         (out/'content'/UPDATE_MARKER).write_bytes((record['identity']+'\n').encode('ascii'))
         details=dict(base_title_id=f'{base:016X}',update_title_id=f'{update:016X}',version=version,
-                     built_at=now.isoformat(),parts=parts,version_policy='fixed',base_identity=record['identity'])
+                     built_at=now.isoformat(),parts=parts,version_policy='explicit',base_identity=record['identity'])
         (out/'content/3dii-update.json').write_text(json.dumps(details,indent=2)+'\n')
         links={name:info['size'] for name,info in record['content'].items()
                if not (out/'content'/name).exists()}

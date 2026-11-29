@@ -12,6 +12,8 @@ void report_output_timing();  // audio thread only; bounded queue/recovery summa
 }
 
 namespace wiiu {
+void clear_own_update_requirement();
+
 void set_av_timing(bool on);  // opt-in audio/scheduler/GPU-pump timing, no alarms
 bool av_timing_enabled();
 // this title's save storage on the console, for saves and logs

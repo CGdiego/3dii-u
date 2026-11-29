@@ -27,7 +27,7 @@ class UpdateTests(unittest.TestCase):
  def test_fixed_version_ignores_clock_and_build_count(self):
   dates=[datetime(2000,1,1,tzinfo=timezone.utc),datetime(2026,11,27,tzinfo=timezone.utc),datetime(2200,1,1,tzinfo=timezone.utc)]
   for date in dates:
-   for _ in range(5):self.assertEqual(u.update_build_info(date)[0],5)
+   for _ in range(5):self.assertEqual(u.update_build_info(date)[0],1)
   with self.assertRaises(ValueError):u.update_build_info(dates[0].replace(tzinfo=None))
 
  def fixture(self, root, inputs=None):
@@ -58,7 +58,7 @@ class UpdateTests(unittest.TestCase):
     info=u.make_update(base,out,parts,base_manifest=manifest,contract='a'*64)
     self.assertEqual(ET.parse(out/'code/app.xml').findtext('title_id'),'0005000E1D054500')
     self.assertEqual(ET.parse(out/'meta/meta.xml').findtext('title_id'),'000500001D054500')
-    self.assertEqual(info['version'],5)
+    self.assertEqual(info['version'],1)
     for name in ('language.txt','menu_enabled.txt','menu_shortcut.txt'):
      self.assertEqual((out/'content'/name).read_bytes(),(base/'content'/name).read_bytes())
     self.assertFalse((out/'content/romfs.bin').exists())

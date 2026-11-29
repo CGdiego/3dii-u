@@ -71,7 +71,13 @@ The preceding binary-only path passed repeated real Wii U installation tests.
 The new manifest/startup guard and binary + shader path still need a hardware
 comparison; host tests cover matching/mismatched assets and native update layout.
 
-Native update version stays fixed at **5**. Date/time labels identify the build folder and are recorded in the package metadata;
+On launch, a matching native WUP update attempts to clear the running title's
+remembered minimum version on Aroma. The runtime uses the running title ID to
+limit edits to that base and its update, and verifies each write by reading
+it back. An already blocked base must first be launched with a matching update
+that meets the remembered requirement.
+
+Choose a native update version from **1 to 65535**. The default is **1** for new installs. For an existing install that already requires version 5, select **5** or higher. A full WUP defaults to base version **0**. Raise the base version only when the console requires an update to launch the title. Date/time labels identify the build folder and are recorded in the package metadata;
 there is no build counter, clock-derived version or rollover. Changed contents receive new content IDs, so a manually installed
 package can replace an earlier version-5 package without depending on a higher version number.
 On November 27, 2026, Urban Champion was tested on a real Wii U: a binary-only version-5 update launched, then a second version-5

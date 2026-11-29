@@ -876,6 +876,31 @@ ApplicationWindow {
                             }
                         }
                         CardRow {
+                            visible: app.outputFormat === "wup"
+                            label: "Base version"
+                            sub: "Keep 0 unless the Wii U requires an update to launch. Use a higher base version only to recover that title."
+                            SpinBox {
+                                Accessible.name: "WUP base version"
+                                from: 0
+                                to: app.maxWupUpdateVersion
+                                value: app.wupBaseVersion
+                                editable: true
+                                onValueModified: app.setWupBaseVersion(value)
+                            }
+                        }
+                        CardRow {
+                            visible: app.outputFormat === "wup-update"
+                            label: "Update version"
+                            SpinBox {
+                                Accessible.name: "WUP update version"
+                                from: 1
+                                to: app.maxWupUpdateVersion
+                                value: app.wupUpdateVersion
+                                editable: true
+                                onValueModified: app.setWupUpdateVersion(value)
+                            }
+                        }
+                        CardRow {
                             visible: app.outputFormat === "wup-update"
                             label: "Matching base"
                             sub: app.wupBaseText

@@ -127,6 +127,36 @@ ApplicationWindow {
                 onActivated: function(index) { app.setWupUpdateParts(index === 0 ? "binary" : "both") }
             }
         }
+        RowLayout {
+            visible: app.outputFormat === "wup"
+            Label { text: "Base version" }
+            SpinBox {
+                Accessible.name: "WUP base version"
+                from: 0
+                to: app.maxWupUpdateVersion
+                value: app.wupBaseVersion
+                editable: true
+                onValueModified: app.setWupBaseVersion(value)
+            }
+        }
+        Label {
+            visible: app.outputFormat === "wup"
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: "Keep base version 0 unless the Wii U requires an update to launch."
+        }
+        RowLayout {
+            visible: app.outputFormat === "wup-update"
+            Label { text: "Update version" }
+            SpinBox {
+                Accessible.name: "WUP update version"
+                from: 1
+                to: app.maxWupUpdateVersion
+                value: app.wupUpdateVersion
+                editable: true
+                onValueModified: app.setWupUpdateVersion(value)
+            }
+        }
         PathRow {
             visible: app.outputFormat === "wup-update"
             label: "Matching base manifest..."
