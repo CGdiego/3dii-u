@@ -246,6 +246,8 @@ def main():
             '--add-data', f'{os.path.join(HERE, "ui")}{os.pathsep}ui',
             '--add-data', f'{os.path.join(HERE, "compat.json")}{os.pathsep}.',
             '--add-data', f'{os.path.join(HERE, "faq.json")}{os.pathsep}.',
+            '--add-data', f'{os.path.join(HERE, "faq.nl.json")}{os.pathsep}.',
+            '--add-data', f'{os.path.join(HERE, "lang")}{os.pathsep}lang',  # the window's translations (gui.ui_strings)
             '--add-data', f'{os.path.join(HERE, "icon.png")}{os.pathsep}.',
             '--add-data', f'{os.path.join(HERE, "bin", "makerom.exe")}{os.pathsep}bin',
             '--collect-submodules', 'pyctr', '--hidden-import', 'gui', '--hidden-import', 'covers', '--hidden-import', 'cia_to_decrypted_3ds']

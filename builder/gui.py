@@ -3,15 +3,19 @@
 Questions come up inside the window one at a time: a choice that asks several things is a generator that yields each question and is sent the
 answer (App.run_flow), and messages wait their turn in the same queue."""
 import base64
+import hashlib
 import functools
 import json
 import os
 import queue
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 
 import shiboken6
@@ -19,17 +23,21 @@ from PySide6.QtCore import QBuffer, QIODevice, QObject, Property, QSize, QStanda
 from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication, QIcon, QImage, QPixmap
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QSystemTrayIcon
 
 import covers
 import credits
 import decrypt
 import dumps
+import jingle
 import mods
 import pipeline
+import saveedit
 import saves
+import sounds
 import updater
 import user_files
+import wiiu_ftp
 
 APP, VERSION = credits.APP, credits.VERSION
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -124,6 +132,99 @@ def load_settings():
 def save_settings(s):
     os.makedirs(os.path.dirname(settings_file()), exist_ok=True)
     json.dump(s, open(settings_file(), 'w', encoding='utf-8'), indent=1)
+
+
+# ---- the window's languages: lang/<code>.json maps each English text of the window to its translation. A text missing there stays English,
+# so a translation can grow a piece at a time. "system" follows Windows' display language.
+LANG_DIR = os.path.join(HERE, 'lang')
+LANGUAGE_NAMES = {'en': 'English', 'nl': 'Nederlands'}
+
+
+def ui_languages():
+    """the languages the window can show: English, and every lang/<code>.json that reads"""
+    codes = ['en'] + sorted(n[:-5] for n in os.listdir(LANG_DIR) if n.endswith('.json') and n[:-5] != 'en') if os.path.isdir(LANG_DIR) else ['en']
+    return codes
+
+
+def system_language():
+    from PySide6.QtCore import QLocale
+    for name in QLocale.system().uiLanguages():  # Windows' display languages, most wanted first
+        code = name.replace('_', '-').split('-')[0].lower()
+        if code in ui_languages():
+            return code
+    return 'en'
+
+
+def ui_strings(code):
+    """the translations for a language: {} for English, or one that can't be read"""
+    if code == 'en':
+        return {}
+    try:
+        with open(os.path.join(LANG_DIR, code + '.json'), encoding='utf-8') as f:
+            strings = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in strings.items() if isinstance(k, str) and isinstance(v, str) and v} if isinstance(strings, dict) else {}
+
+
+def faq_for(code):
+    """the questions and answers in a language: faq.<code>.json where there is one, else faq.json"""
+    for name in ([f'faq.{code}.json'] if code != 'en' else []) + ['faq.json']:
+        try:
+            with open(os.path.join(HERE, name), encoding='utf-8') as f:
+                faq = json.load(f)
+        except (OSError, ValueError):
+            continue
+        faq = [e for e in faq if isinstance(e, dict) and isinstance(e.get('q'), str) and isinstance(e.get('a'), str) and e['q'] and e['a']] \
+            if isinstance(faq, list) else []
+        if faq:
+            return faq
+    return []
+
+
+# ---- the compatibility list, fresh from GitHub: new playtests reach the window without a new app. Kept beside the settings with the app version
+# that fetched it, so a newer app starts again from the list it ships.
+COMPAT_URL = 'https://raw.githubusercontent.com/J-Glitch2502/3dii-u/main/builder/compat.json'
+HISTORY_MAX = 40  # builds the Builds page remembers
+
+
+def compat_cache():
+    return os.path.join(os.path.dirname(settings_file()), 'compat_latest.json')
+
+
+def cached_compat():
+    """(the fetched list, when it was fetched), or (None, '') when there's none for this app version"""
+    try:
+        with open(compat_cache(), encoding='utf-8') as f:
+            kept = json.load(f)
+        if kept.get('app') == VERSION and isinstance(kept.get('compat'), dict):
+            build_compat_list(kept['compat'])  # it still reads
+            return kept['compat'], kept.get('fetched', '')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None, ''
+
+
+def fetch_compat(opener=None):
+    """the list on GitHub's main branch, checked to read as one, and kept; raises OSError or ValueError"""
+    import urllib.request
+    req = urllib.request.Request(COMPAT_URL, headers={'User-Agent': '3Dii-U-Builder'})
+    with (opener or urllib.request.urlopen)(req, timeout=20) as r:
+        data = r.read(4 << 20)
+    compat = json.loads(data.decode('utf-8'))
+    if not isinstance(compat, dict) or not build_compat_list(compat):
+        raise ValueError('not a compatibility list')
+    fetched = time.strftime('%Y-%m-%d %H:%M')
+    os.makedirs(os.path.dirname(compat_cache()), exist_ok=True)
+    with open(compat_cache(), 'w', encoding='utf-8') as f:
+        json.dump({'app': VERSION, 'fetched': fetched, 'compat': compat}, f)
+    return compat, fetched
+
+
+def private(text):
+    """a text to share (an issue on GitHub): the user's own folder named by its variable, not by its path"""
+    home = os.path.expanduser('~')
+    return text.replace(home, '%USERPROFILE%') if home and home != '~' else text
 
 
 def emulator_folders(everywhere=True):
@@ -297,7 +398,25 @@ def theme():
                 help='#11181a', helpActive='#1f2a2d', helpRing='#000000', helpFace='#d7dedc',
                 keycap='#5a6669', keycapBase='#3a4548', keycapSide='#263033', keycapGlyph='#8f9c99', tileRim='#45524f', tileEdge='#252e31', builder='#c9d1cf', screen='#2a3336',
                 dim='#a6000000', logBg='#1d2427', logText='#c5cecb')
-    return {'font': body, 'display': display, 'mono': 'Cascadia Mono' if 'Cascadia Mono' in families else 'Consolas', 'light': light, 'dark': dark}
+    # the 2.0 window (ui/Main.qml): flat panels on a cool grey, the 3DS's red and the Wii U's cyan as accents. Every text colour is at least 4.5:1
+    # on the panels it sits on.
+    modern_light = {'bg': '#eef2f5', 'side': '#ffffff', 'panel': '#d9ffffff', 'panel2': '#8cffffff', 'line': '#dde4ea', 'text': '#17212b',
+                    'muted': '#56636f', 'accent': '#0a7fa8', 'accentHover': '#086a8c', 'onAccent': '#ffffff', 'accentText': '#0a6f93',
+                    'red': '#c8283c', 'track': '#b9c4cd', 'navActive': '#e1f1f7', 'dangerBg': '#fde3e6', 'dangerFg': '#9b1c2c',
+                    'okBg': '#d9f2e6', 'okFg': '#13603b', 'warnBg': '#fdecc8', 'warnFg': '#7a4b00', 'idleBg': '#e5e9ed', 'idleFg': '#46525d',
+                    'okDot': '#2e9e6a', 'logBg': '#121a21', 'logText': '#b9e6f5', 'dim': '#73000000', 'shadow': '#26000000', 'hover': '#eef3f6',
+                    # the launcher's glass and colour: frosted white, a ring from cyan to pink, soft bubbles behind
+                    'bgTop': '#e8f1f8', 'bgBottom': '#f5f0fa', 'glass': '#b8ffffff', 'glassStrong': '#e6ffffff', 'glassLine': '#f0ffffff',
+                    'ring1': '#29b6e8', 'ring2': '#8f6cf0', 'ring3': '#ef6fae', 'bubble1': '#8fdcf7', 'bubble2': '#f7b2d2', 'bubble3': '#ffe3a1'}
+    modern_dark = dict(modern_light, bg='#0f151b', side='#131b22', panel='#cc17212a', panel2='#99243240', line='#2a3843', text='#e8eef3',
+                       muted='#9fb0bd', accent='#36c2ec', accentHover='#5fd0f2', onAccent='#06212c', accentText='#62d2f3', red='#ff7a88',
+                       track='#3a4955', navActive='#1f3a48', dangerBg='#4a1c24', dangerFg='#ffb3bd', okBg='#173b2b', okFg='#7fe0ae',
+                       warnBg='#3d2f12', warnFg='#f4c46a', idleBg='#26313a', idleFg='#b3c0cb', okDot='#3fbf85', logBg='#0a0f14',
+                       dim='#a6000000', shadow='#66000000', hover='#22303b',
+                       bgTop='#141b26', bgBottom='#1c1626', glass='#9e1d2833', glassStrong='#d91d2833', glassLine='#33ffffff',
+                       ring1='#36c2ec', ring2='#a58bff', ring3='#ff86c0', bubble1='#1d6a8a', bubble2='#7a3560', bubble3='#7a6430')
+    return {'font': body, 'display': display, 'mono': 'Cascadia Mono' if 'Cascadia Mono' in families else 'Consolas', 'light': light, 'dark': dark,
+            'modern': {'light': modern_light, 'dark': modern_dark}}
 
 
 def build_compat_list(compat):
@@ -331,6 +450,11 @@ class BuildJob:
     output: str = ''
     status: str = 'Queued'
     detail: str = ''
+    ftp: str = ''  # the Wii U's address, when the game is sent to it over the network once built (wiiu_ftp.py)
+    sent: bool = False
+    game_path: str = ''  # for the history: which game, to build it again
+    title: str = ''  # its title ID, 16 hex digits
+    started: float = 0.0
 
 
 class App(QObject):
@@ -342,7 +466,13 @@ class App(QObject):
     logChanged = Signal()
     destWanted = Signal()  # build() has nowhere to put the game: the window brings its choice into view
 
-    def _p(kind, name, notify=changed):
+    # Each property has a signal of its own (<name>Changed), sent only when its value changes: the window then redoes what shows that one,
+    # not everything at every set() (one signal for all made opening a game take seconds, the compatibility list rebuilt twenty times).
+    _signals = {}
+
+    def _p(kind, name, notify=None, _signals=_signals):
+        if notify is None:
+            notify = _signals[name] = Signal()
         return Property(kind, lambda self: self._s[name], notify=notify)
 
     hasGame, gameName, maker, badge, known = _p(bool, 'hasGame'), _p(str, 'gameName'), _p(str, 'maker'), _p(str, 'badge'), _p(bool, 'known')
@@ -375,7 +505,20 @@ class App(QObject):
     faq, themeMode, dark = _p('QVariantList', 'faq'), _p(str, 'themeMode'), _p(bool, 'dark')
     updateState, updateTitle, updateNotes, updateProgress = _p(str, 'updateState'), _p(str, 'updateTitle'), _p(str, 'updateNotes'), _p(int, 'updateProgress')
     updateMessage, releaseTag, updateSetAside = _p(str, 'updateMessage'), _p(str, 'releaseTag'), _p(bool, 'updateSetAside')
-    del _p
+    uiLanguage, systemLanguage, strings = _p(str, 'uiLanguage'), _p(str, 'systemLanguage'), _p('QVariantMap', 'strings')
+    uiLanguages = Property('QVariantList', lambda self: [dict(code=c, name=LANGUAGE_NAMES.get(c, c)) for c in ui_languages()], constant=True)
+    history, notify = _p('QVariantList', 'history'), _p(bool, 'notify')
+    compatState, compatFetched = _p(str, 'compatState'), _p(str, 'compatFetched')
+    saveEditing, saveFiles, saveFile, saveHex = _p(bool, 'saveEditing'), _p('QVariantList', 'saveFiles'), _p(str, 'saveFile'), _p(str, 'saveHex')
+    savePage, savePages, saveBackups, saveValue = _p(int, 'savePage'), _p(int, 'savePages'), _p('QVariantList', 'saveBackups'), _p(str, 'saveValue')
+    saveFound, saveSize = _p(str, 'saveFound'), _p(int, 'saveSize')
+    coverChoices, coverState = _p('QVariantList', 'coverChoices'), _p(str, 'coverState')
+    wiiuAddress, wiiuState = _p(str, 'wiiuAddress'), _p(str, 'wiiuState')
+    soundFx, soundMusic, fxVolume, musicVolume = _p(bool, 'soundFx'), _p(bool, 'soundMusic'), _p(int, 'fxVolume'), _p(int, 'musicVolume')
+    libraryList = _p(bool, 'libraryList')
+    for _name, _signal in _signals.items():
+        locals()[_name + 'Changed'] = _signal  # a class body's namespace: each signal a member, as Qt needs
+    del _p, _name, _signal
 
     def __init__(self):
         super().__init__()
@@ -391,15 +534,17 @@ class App(QObject):
         self.proc, self.result, self.cancelled = None, None, False
         self.jobs, self.active_build = [], None
         self.lines, self.log_lines, self.dialogs, self.flow = queue.Queue(), [], [], None
-        compat = json.load(open(os.path.join(HERE, 'compat.json'), encoding='utf-8'))
+        compat, fetched = cached_compat()
+        if compat is None:
+            compat = json.load(open(os.path.join(HERE, 'compat.json'), encoding='utf-8'))
         compat_list = build_compat_list(compat)
         self.compat_by_id = {row['program_id']: row for row in compat_list}
-        try:  # the Help page's questions and answers: without them the app still runs
-            with open(os.path.join(HERE, 'faq.json'), encoding='utf-8') as f:
-                faq = json.load(f)
-        except (OSError, ValueError):
-            faq = []
-        faq = [e for e in faq if isinstance(e, dict) and isinstance(e.get('q'), str) and isinstance(e.get('a'), str) and e['q'] and e['a']]             if isinstance(faq, list) else []
+        self.tray, self.compat_job, self.restoring = None, None, False
+        self.vc_cache, self.vc_drawing = {}, set()  # vc_icon's
+        language = self.st.get('language', 'system')
+        language = language if language == 'system' or language in ui_languages() else 'system'
+        shown_language = system_language() if language == 'system' else language
+        faq = faq_for(shown_language)  # the Help page's questions and answers: without them the app still runs
         theme_mode = self.st.get('theme')
         shortcut = self.st.get('menu_shortcut')
         self._s = dict(hasGame=False, gameName='', gameLanguage='', maker='', badge='', known=False, icon='', meta='',
@@ -413,7 +558,15 @@ class App(QObject):
                        compatList=compat_list,
                        faq=faq, themeMode=theme_mode if theme_mode in ('system', 'light', 'dark') else 'system', dark=False,
                        updateState='', updateTitle='', updateNotes='', updateProgress=0, updateMessage='', releaseTag=updater.own_tag(),
-                       updateSetAside=False, buildText='', buildCustom=False)
+                       updateSetAside=False, buildText='', buildCustom=False,
+                       uiLanguage=language, systemLanguage=system_language(), strings=ui_strings(shown_language),
+                       history=[], notify=self.st.get('notify', True) is not False, compatState='', compatFetched=fetched,
+                       saveEditing=False, saveFiles=[], saveFile='', saveHex='', savePage=0, savePages=0, saveBackups=[], saveValue='',
+                       saveFound='', saveFoundAt=-1, saveSize=0, coverChoices=[], coverState='', wiiuAddress=self.st.get('wiiu_address', ''), wiiuState='',
+                       soundFx=self.st.get('sound_fx', True) is not False, soundMusic=self.st.get('sound_music', True) is not False,
+                       fxVolume=int(self.st.get('fx_volume', 70)), musicVolume=int(self.st.get('music_volume', 35)), libraryList=self.st.get('library_list', True) is not False)
+        self.player = sounds.Player(os.path.join(os.path.dirname(settings_file()), 'sounds'))
+        self.apply_sound()
         self.release, self.update_job, self.check_job, self.update_stop, self.shown, self.ask_again = None, None, None, threading.Event(), False, False
         self.set(updateSetAside=self.set_aside(updater.failed_tags()))
         ready = updater.activated()  # a version downloaded before (Later, or a start with Shift held) is ready without a check
@@ -426,6 +579,7 @@ class App(QObject):
         self.apply_theme()
         self.coverReady.connect(self.cover_ready)
         self.keyRefused.connect(self.key_refused)
+        self.refresh_history()
         self.refresh_library()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
@@ -434,7 +588,13 @@ class App(QObject):
         self.refresh_build()
 
     def set(self, **kw):
+        """new values for what the window shows: each one that changed tells the window, then `changed` says something did"""
+        moved = [k for k, v in kw.items() if k not in self._s or self._s[k] != v or type(self._s[k]) is not type(v)]
         self._s.update(kw)
+        for k in moved:
+            signal = getattr(self, k + 'Changed', None)
+            if signal is not None and k in self._signals:
+                signal.emit()
         self.changed.emit()
 
     # ---- questions and messages, in the window
@@ -457,7 +617,37 @@ class App(QObject):
 
     def show_dialog(self):
         head = self.dialogs[0] if self.dialogs else None
-        self.set(dialog={k: v for k, v in head.items() if k != 'flow'} if head else None)
+        if head and head.get('tone') in ('warn', 'error'):
+            self.player.play('error')
+        self.set(dialog={k: self.translate(v) if k in ('title', 'message', 'yes', 'no') else v for k, v in head.items() if k != 'flow'}
+                 if head else None)
+
+    def translate(self, text):
+        """a text of gui.py's in the window's language (lang/<code>.json): as it is there, or through a key with {name} holes, the parts they
+        stand for translated where the file has them too. Untranslated, it stays English."""
+        strings = self._s.get('strings') or {}
+        if not isinstance(text, str) or not text or not strings:
+            return text
+        if text in strings:
+            return strings[text]
+        if getattr(self, 'template_for', None) is not strings:
+            self.template_for, self.templates = strings, []
+            for key, value in strings.items():
+                if '{' in key:
+                    parts = re.split(r'\{(\w+)\}', key)
+                    pattern = ''.join(re.escape(part) if i % 2 == 0 else f'(?P<{part}>.+?)' for i, part in enumerate(parts))
+                    try:
+                        self.templates.append((re.compile(pattern, re.S), value))
+                    except re.error:
+                        continue
+        for pattern, value in self.templates:
+            m = pattern.fullmatch(text)
+            if m:
+                try:
+                    return value.format(**{k: strings.get(v, v) for k, v in m.groupdict().items()})
+                except (KeyError, IndexError, ValueError):
+                    return text
+        return text
 
     @Slot(bool)
     def answer(self, yes):
@@ -523,6 +713,116 @@ class App(QObject):
         self.set(themeMode=mode)
         self.apply_theme()
 
+    @Slot(str)
+    def setLanguage(self, code):
+        """the window's language: "system" (Windows' own, if there's a translation) or one of uiLanguages; kept in the settings"""
+        if code != 'system' and code not in ui_languages():
+            return
+        self.st['language'] = code
+        save_settings(self.st)
+        shown = system_language() if code == 'system' else code
+        self.set(uiLanguage=code, strings=ui_strings(shown), faq=faq_for(shown) or self._s['faq'])
+
+    # ---- the window's sounds (sounds.py): clicks, chimes and an ambient loop, each switched and set loud or soft in Settings
+    def apply_sound(self):
+        p = self.player
+        with p.lock:
+            p.fx_on, p.fx_volume = self._s['soundFx'], self._s['fxVolume'] / 100
+            p.music_on, p.music_volume = self._s['soundMusic'], (self._s['musicVolume'] / 100) ** 1.5
+
+    @Slot(bool)
+    def setLibraryList(self, on):
+        """Your games as a list of big rows, or as tiles"""
+        self.st['library_list'] = bool(on)
+        save_settings(self.st)
+        self.set(libraryList=bool(on))
+
+    @Slot(str)
+    def playSound(self, name):
+        self.player.play(name)
+
+    @Slot(bool)
+    def setSoundFx(self, on):
+        self.st['sound_fx'] = bool(on)
+        save_settings(self.st)
+        self.set(soundFx=bool(on))
+        self.apply_sound()
+        self.player.play('select')
+
+    @Slot(bool)
+    def setSoundMusic(self, on):
+        self.st['sound_music'] = bool(on)
+        save_settings(self.st)
+        self.set(soundMusic=bool(on))
+        self.apply_sound()
+
+    @Slot(int)
+    def setFxVolume(self, volume):
+        self.st['fx_volume'] = max(0, min(100, int(volume)))
+        save_settings(self.st)
+        self.set(fxVolume=self.st['fx_volume'])
+        self.apply_sound()
+        self.player.play('move')
+
+    @Slot(int)
+    def setMusicVolume(self, volume):
+        self.st['music_volume'] = max(0, min(100, int(volume)))
+        save_settings(self.st)
+        self.set(musicVolume=self.st['music_volume'])
+        self.apply_sound()
+
+    @Slot(bool)
+    def setNotify(self, on):
+        """a Windows notification when a build ends while the window isn't in front"""
+        self.st['notify'] = bool(on)
+        save_settings(self.st)
+        self.set(notify=bool(on))
+
+    def notify_done(self, title, text):
+        if not self._s['notify'] or QGuiApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
+            return
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        if self.tray is None:
+            self.tray = QSystemTrayIcon(QIcon(QPixmap.fromImage(draw_icon(64))), self)
+            self.tray.setToolTip(APP)
+            self.tray.messageClicked.connect(self.raise_window)
+        self.tray.show()  # Windows shows a notification only for an icon in the tray
+        self.tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information, 10000)
+
+    def raise_window(self):
+        for w in QGuiApplication.topLevelWindows():
+            if w.isVisible():
+                w.showNormal()
+                w.requestActivate()
+
+    @Slot()
+    def refreshCompat(self):
+        """the compatibility list from GitHub's main branch, fetched off the window's thread"""
+        if self.compat_job and self.compat_job.is_alive():
+            return
+        self.set(compatState='checking')
+
+        def work():
+            try:
+                self.updateEvent.emit('compat', fetch_compat())
+            except (OSError, ValueError) as e:
+                self.updateEvent.emit('compat', e)
+        self.compat_job = threading.Thread(target=work, daemon=True)
+        self.compat_job.start()
+
+    def compat_fetched(self, value):
+        if isinstance(value, Exception):
+            self.set(compatState='failed')
+            return
+        compat, fetched = value
+        rows = build_compat_list(compat)
+        self.compat_by_id = {row['program_id']: row for row in rows}
+        self.set(compatList=rows, compatFetched=fetched, compatState='done')
+        if self.game:
+            self.refresh_note()
+        self.refresh_library()
+
     def apply_theme(self, *_):
         """asks Qt for the chosen scheme, so the native title bar follows it too; Unknown hands "system" back to Windows"""
         hints, mode = QGuiApplication.styleHints(), self._s['themeMode']
@@ -572,13 +872,19 @@ class App(QObject):
             self.tell('Couldn\'t read this game', str(e), 'error')
             return
         self.game, self.update, self.dlc, self.mod = d, None, None, None
+        remembered = dict(self.st.get('extras', {}).get(f'{d.title_id:016x}', {}))
         language = self.st.get('game_languages', {}).get(f'{d.title_id:016x}')
         info = pipeline.profile_for(d) or pipeline.derived(d)
         self.set(hasGame=True, gameName=info['name'], gameLanguage=language if language in pipeline.LANGUAGES else '', maker=d.publisher or '',
-                 icon=icon_url(d.icon) if d.icon else '', meta=f'{d.product}  ·  {d.title_id:016X}  ·  {describe(d)}', view='form')
-        self.set_extra('update', None)
-        self.set_extra('dlc', None)
-        self.set_extra('mod', None)
+                 icon=icon_url(d.icon) if d.icon else '', meta=f'{d.product}  ·  {d.title_id:016X}  ·  {describe(d)}', view='form', coverChoices=[], coverState='')
+        self.restoring = True  # cleared and filled again from what's remembered, which stays as it is
+        try:
+            self.set_extra('update', None)
+            self.set_extra('dlc', None)
+            self.set_extra('mod', None)
+            restored = self.restore_extras(d, remembered)
+        finally:
+            self.restoring = False
         saved = self.st.get('art', {}).get(f'{d.title_id:016x}')  # a game keeps the banner art chosen for it; '' is "none, on purpose"
         icon = self.stored_icon(d)
         self.set_art(saved if saved and os.path.isfile(saved) else None, icon if icon and os.path.isfile(icon) else None, remember=False)
@@ -594,8 +900,26 @@ class App(QObject):
             threading.Thread(target=self.fetch_cover, args=(d, info['name']), daemon=True).start()
         self.refresh_files()
         self.remember_game(d, info['name'])
-        if ask:  # a game picked again from the library keeps quiet
+        if ask and not restored:  # a game picked again from the library, or with its extras remembered, keeps quiet
             self.run_flow(self.extras())
+
+    def restore_extras(self, d, remembered):
+        """the update, DLC and mod remembered for a game, where their files still are; whether any came back"""
+        back = False
+        for kind in ('update', 'dlc'):
+            path = remembered.get(kind)
+            if path and os.path.isfile(path):
+                try:
+                    extra = dumps.Dump(path)
+                except Exception:  # moved or replaced by something else
+                    continue
+                if extra.kind == kind and extra.unique == d.unique:
+                    self.set_extra(kind, extra)
+                    back = True
+        path = remembered.get('mod')
+        if path and os.path.exists(path):
+            back = self.add_mod(path, quiet=True) or back
+        return back
 
     # ---- the library: the games picked before, as the tiles on the Games page
     def remember_game(self, d, name):
@@ -614,8 +938,147 @@ class App(QObject):
             art = (self.st.get('icon_art', {}).get(g['id']) or self.st.get('art', {}).get(g['id'])  # a square icon fills a tile best
                    or os.path.join(covers_dir, (covers.game_code(g['product']) or '-') + '.jpg'))
             cover = QUrl.fromLocalFile(art).toString() if os.path.isfile(art) else ''
-            shown.append(dict(path=g['path'], name=g['name'], icon=g['icon'], cover=cover, current=bool(self.game and self.game.path == g['path'])))
+            result = self.compat_by_id.get(g['id'].upper(), {})
+            status = result.get('wiiu_status', 'Untested')
+            last = next((h for h in self.st.get('history', []) if h.get('path') == g['path']), None)
+            built = next((h for h in self.st.get('history', []) if h.get('path') == g['path'] and h.get('ok')), None)
+            shown.append(dict(path=g['path'], name=g['name'], icon=g['icon'], cover=cover, current=bool(self.game and self.game.path == g['path']),
+                              status=status, cemu=result.get('cemu_status', 'Untested'), built=built is not None,
+                              lastOk=bool(last and last.get('ok')), lastWhen=last.get('when', '') if last else '',
+                              lastWhere=last.get('dest', '') if last else '',
+                              stale=bool(built and built.get('version') != VERSION)))  # built by an older Builder: a new build has its fixes
         self.set(library=shown)
+
+    # ---- the builds that ended: kept in the settings for the Builds page and the library's tiles
+    def refresh_history(self):
+        rows = []
+        for h in self.st.get('history', []):
+            secs = int(h.get('seconds', 0))
+            rows.append(dict(name=h.get('name', ''), path=h.get('path', ''), ok=bool(h.get('ok')), when=h.get('when', ''),
+                             where=h.get('where', ''), dest=h.get('dest', ''), detail=h.get('detail', ''), version=h.get('version', ''),
+                             duration=f'{secs // 60} min {secs % 60:02d} s' if secs >= 60 else f'{secs} s' if secs else ''))
+        self.set(history=rows)
+
+    def record(self, job, ok, detail):
+        if not job.game_path:
+            return
+        entry = dict(name=job.name, path=job.game_path, title=job.title, ok=ok, when=time.strftime('%Y-%m-%d %H:%M'),
+                     where=detail if ok else '', dest=f'Wii U {job.ftp}' if job.ftp else ('SD card ' if job.card else '') + job.destination, detail='' if ok else detail[:400],
+                     version=VERSION, seconds=int(time.time() - job.started) if job.started else 0)
+        self.st['history'] = ([entry] + self.st.get('history', []))[:HISTORY_MAX]
+        save_settings(self.st)
+        self.refresh_history()
+        self.refresh_library()
+
+    @Slot()
+    def clearHistory(self):
+        self.st['history'] = []
+        save_settings(self.st)
+        self.refresh_history()
+        self.refresh_library()
+
+    @Slot(int)
+    def openHistoryFolder(self, index):
+        rows = self._s['history']
+        where = rows[index]['where'] if 0 <= index < len(rows) else ''
+        if os.path.isdir(where):
+            os.startfile(where) if WIN else subprocess.Popen(['xdg-open', where])
+
+    @Slot(int)
+    def reportProblem(self, index):
+        """a new issue on GitHub, its title and what's known filled in; the user reads it and sends it, or not. Paths in the user's own folder
+        are named by %USERPROFILE%, never by the user's name."""
+        rows = self.st.get('history', [])
+        if not 0 <= index < len(rows):
+            return
+        h = rows[index]
+        from urllib.parse import urlencode
+        body = (f'**Game:** {h.get("name", "")} (`{h.get("title", "").upper()}`)\n**Builder:** {h.get("version", VERSION)} on '
+                f'{"Windows" if WIN else sys.platform}\n**When:** {h.get("when", "")}\n\n**What the build said:**\n```\n{private(h.get("detail", ""))}\n```\n\n'
+                '**What happened:**\n\n(Attach the build log from the Builds page if you can.)\n')
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl('https://github.com/J-Glitch2502/3dii-u/issues/new?' + urlencode(dict(title=f'Build failed: {h.get("name", "")}', body=body))))
+
+    @Slot(str)
+    def rebuildGame(self, path):
+        """a game from the library built again with what's remembered for it"""
+        if self.busy():
+            return
+        if not (self.game and self.game.path == path):
+            self.openRecent(path)
+        if self.game and self.game.path == path:
+            self.build()
+
+    @Slot()
+    def scanFolder(self):
+        """every 3DS game in a folder (and the folders in it) added to the library, without opening them"""
+        if self._s['building']:
+            return
+        folder = QFileDialog.getExistingDirectory(None, 'Choose a folder with your 3DS games', self.st.get('last_dir', ''))
+        if not folder:
+            return
+        found, locked = 0, 0
+        decrypt.use_keys(self.st['keys'])
+        for top, dirs, files in os.walk(folder):
+            if top[len(folder):].count(os.sep) >= 2:
+                dirs[:] = []
+            for n in sorted(files):
+                if not n.lower().endswith(DUMP_EXTS) or found >= LIBRARY_MAX:
+                    continue
+                try:
+                    d = dumps.Dump(os.path.join(top, n))
+                    if d.kind not in ('game', 'demo'):
+                        continue
+                    if d.encrypted() and not decrypt.have_keys(self.st['keys']):
+                        locked += 1
+                        continue
+                    d.read_names()
+                    info = pipeline.profile_for(d) or pipeline.derived(d)
+                except Exception:  # anything else in the folder
+                    continue
+                self.remember_game(d, info['name'])
+                found += 1
+        self.tell('Folder scanned', f'{found} game{"s" if found != 1 else ""} added to Your games.' +
+                  (f' {locked} encrypted one{"s" if locked != 1 else ""} need your 3DS keys first (Settings).' if locked else ''))
+
+    @Slot('QVariantList')
+    def dropFiles(self, urls):
+        """files dropped on the window: a game opens; an update, DLC or mod (a .zip or a folder) goes with the open game"""
+        if self._s['building']:
+            return
+        for url in urls:
+            path = QUrl(url).toLocalFile() if isinstance(url, str) and '://' in url else url if isinstance(url, str) else ''
+            if not path:
+                continue
+            if os.path.isdir(path) or path.lower().endswith('.zip'):
+                if self.game:
+                    self.add_mod(path)
+                continue
+            if not path.lower().endswith(DUMP_EXTS):
+                continue
+            d = self.open_dump(path)
+            if d is None:
+                continue
+            if d.kind in ('update', 'dlc'):
+                if self.game and d.unique == self.game.unique:
+                    self.set_extra(d.kind, d)
+                else:
+                    self.tell(f'That\'s {"an update" if d.kind == "update" else "DLC"}', 'Open its game first, then drop it on the window again.')
+            else:
+                self.open_game(path)
+
+    @Slot()
+    def resetGameOptions(self):
+        """what's remembered for the open game forgotten: its update, DLC, mod and language"""
+        if not self.game:
+            return
+        tid = f'{self.game.title_id:016x}'
+        self.st.get('extras', {}).pop(tid, None)
+        self.st.get('game_languages', {}).pop(tid, None)
+        for kind in ('update', 'dlc', 'mod'):
+            self.set_extra(kind, None)
+        save_settings(self.st)
+        self.set(gameLanguage='')
 
     @Slot(str)
     def openRecent(self, path):
@@ -703,16 +1166,20 @@ class App(QObject):
             path = QFileDialog.getOpenFileName(None, f'Choose the mod for {self._s["gameName"]}', start, 'Mods (*.zip);;All files (*.*)')[0]
         else:
             path = QFileDialog.getExistingDirectory(None, f'Choose the mod folder for {self._s["gameName"]}', start)
-        if not path:
-            return
+        if path:
+            self.add_mod(path)
+
+    def add_mod(self, path, quiet=False):
         try:
             m = mods.Mod(path, self.game.title_id)
         except (mods.ModError, OSError) as e:
-            self.tell('That mod can\'t be used', str(e), 'error')
-            return
+            if not quiet:
+                self.tell('That mod can\'t be used', str(e), 'error')
+            return False
         parts = ([f'{len(m.romfs)} files'] if m.romfs else []) + ([m.code.rsplit('/', 1)[-1]] if m.code else []) + (['exheader'] if m.exheader else [])
         m.close()
         self.set_extra('mod', path, ', '.join(parts))
+        return True
 
     def ask_picture(self, title):
         """a picture the player picks, or None"""
@@ -843,7 +1310,151 @@ class App(QObject):
         self.save_in = path
         if self.game and remember:
             self.keep_for_game('save_in', path)
-        self.set(saveText=os.path.basename(os.path.normpath(path)) if path else NO_SAVE, hasSave=bool(path))
+        editing = bool(path and self.game and os.path.normcase(os.path.abspath(path)) == os.path.normcase(self.save_copy()))
+        self.set(saveText=(os.path.basename(os.path.normpath(self.st.get('save_original', {}).get(f'{self.game.title_id:016x}', path)))
+                           if editing else os.path.basename(os.path.normpath(path))) if path else NO_SAVE,
+                 hasSave=bool(path), saveEditing=editing)
+        self.refresh_save_editor()
+
+    # ---- the save editor (saveedit.py): changes go to the builder's own copy of the save, backed up before each one
+    def save_copy(self):
+        return os.path.join(os.path.dirname(settings_file()), 'saves', f'{self.game.title_id:016x}', 'current') if self.game else ''
+
+    def refresh_save_editor(self, name=None, page=0):
+        if not self._s.get('saveEditing'):
+            self.set(saveFiles=[], saveFile='', saveHex='', savePage=0, savePages=0, saveBackups=[], saveValue='', saveSize=0)
+            return
+        folder = self.save_copy()
+        try:
+            files = [dict(name=n.replace(os.sep, '/'), size=s) for n, s in sorted(saves.files_in(folder))]
+        except (OSError, saves.SaveError):
+            files = []
+        names = [f['name'] for f in files]
+        name = name if name in names else self._s.get('saveFile') if self._s.get('saveFile') in names else names[0] if names else ''
+        data = saveedit.read(folder, name) if name else b''
+        page = max(0, min(page, saveedit.pages(data) - 1))
+        self.set(saveFiles=files, saveFile=name, saveHex=saveedit.hex_page(data, page), savePage=page, savePages=saveedit.pages(data),
+                 saveBackups=saveedit.backups(folder), saveSize=len(data))
+
+    @Slot()
+    def editSave(self):
+        """the save brought for this game, copied into the builder's folder to be changed; the player's own folder is never written"""
+        if not self.game or not self.save_in:
+            self.tell('Choose a save first', 'Choose the 3DS save to bring along (a Checkpoint or JKSM folder), then edit it here.')
+            return
+        try:
+            copy = saveedit.working_copy(self.save_in, os.path.dirname(self.save_copy()))
+        except (saveedit.EditError, saves.SaveError, OSError) as e:
+            self.tell("That save can't be edited", str(e), 'error')
+            return
+        tid = f'{self.game.title_id:016x}'
+        if os.path.normcase(os.path.abspath(self.save_in)) != os.path.normcase(os.path.abspath(copy)):
+            self.st.setdefault('save_original', {})[tid] = self.save_in
+        self.set_save(copy)
+
+    @Slot()
+    def useOriginalSave(self):
+        """the save as the player brought it again, in place of the edited copy (which stays, with its backups)"""
+        original = self.st.get('save_original', {}).get(f'{self.game.title_id:016x}') if self.game else None
+        self.set_save(original if original and os.path.isdir(original) else None)
+
+    @Slot(str)
+    def selectSaveFile(self, name):
+        self.refresh_save_editor(name)
+
+    @Slot(int)
+    def saveGoPage(self, page):
+        self.refresh_save_editor(self._s['saveFile'], page)
+
+    def save_data(self):
+        return saveedit.read(self.save_copy(), self._s['saveFile']) if self._s['saveFile'] else b''
+
+    @Slot(str, int)
+    def readSaveValue(self, offset, bits):
+        try:
+            data = self.save_data()
+            off = saveedit.parse_offset(offset, len(data))
+            value = saveedit.value_at(data, off, bits)
+        except (saveedit.EditError, OSError) as e:
+            self.set(saveValue='')
+            self.tell("That value can't be read", str(e), 'warn')
+            return
+        self.set(saveValue=str(value))
+        self.refresh_save_editor(self._s['saveFile'], off // saveedit.PAGE)
+
+    @Slot(str, int, str)
+    def writeSaveValue(self, offset, bits, value):
+        try:
+            data = self.save_data()
+            off = saveedit.parse_offset(offset, len(data))
+            saveedit.write(self.save_copy(), self._s['saveFile'], saveedit.with_value(data, off, bits, value))
+        except (saveedit.EditError, OSError) as e:
+            self.tell("That value can't be written", str(e), 'warn')
+            return
+        self.readSaveValue(offset, bits)
+
+    @Slot(str)
+    def findInSave(self, text):
+        try:
+            data = self.save_data()
+        except OSError:
+            return
+        start = self._s.get('saveFoundAt', -1) + 1
+        hit = saveedit.find(data, text, start)
+        if hit < 0:
+            self.set(saveFound='Not found', saveFoundAt=-1)
+            return
+        self.set(saveFound=f'0x{hit:X}', saveFoundAt=hit)
+        self.refresh_save_editor(self._s['saveFile'], hit // saveedit.PAGE)
+
+    @Slot(str)
+    def replaceSaveFile(self, name):
+        path = QFileDialog.getOpenFileName(None, f'Choose the file to put in place of {name}', self.st.get('save_folder', ''), 'All files (*.*)')[0]
+        if not path:
+            return
+        try:
+            with open(path, 'rb') as f:
+                data = f.read(saves.ROOM + 1)
+            if len(data) > saves.ROOM:
+                raise saveedit.EditError('That file is bigger than any 3DS save.')
+            saveedit.write(self.save_copy(), name, data)
+        except (saveedit.EditError, OSError) as e:
+            self.tell("That file can't be used", str(e), 'error')
+            return
+        self.refresh_save_editor(name)
+
+    @Slot(str)
+    def exportSaveFile(self, name):
+        path = QFileDialog.getSaveFileName(None, f'Save {name} as', os.path.join(self.st.get('save_folder', ''), os.path.basename(name)))[0]
+        if path:
+            try:
+                shutil.copyfile(saveedit.inside(self.save_copy(), name), path)
+            except (saveedit.EditError, OSError) as e:
+                self.tell("The file couldn't be saved", str(e), 'error')
+
+    @Slot()
+    def exportSave(self):
+        """the edited save, as a dated folder Checkpoint takes back on the 3DS (in its saves/<game> folder)"""
+        to = QFileDialog.getExistingDirectory(None, 'Choose where to put the save for your 3DS', self.st.get('save_folder', ''))
+        if not to:
+            return
+        out = os.path.join(to, time.strftime('%Y%m%d-%H%M%S') + ' 3Dii U')
+        try:
+            shutil.copytree(self.save_copy(), out)
+        except OSError as e:
+            self.tell("The save couldn't be exported", str(e), 'error')
+            return
+        self.tell('Save exported', f'It is in {out}. Put that folder in Checkpoint\'s folder for the game on your 3DS\'s SD card '
+                                   '(3ds/Checkpoint/saves/<the game>), then restore it there.')
+
+    @Slot(str)
+    def restoreSaveBackup(self, name):
+        try:
+            saveedit.restore(self.save_copy(), name)
+        except (saveedit.EditError, OSError) as e:
+            self.tell("That backup can't be restored", str(e), 'error')
+            return
+        self.refresh_save_editor(self._s['saveFile'])
 
     def fetch_cover(self, game, name):
         """on a thread of its own: the game's banner from SteamGridDB where the player gave a key, its cover from GameTDB otherwise
@@ -897,13 +1508,52 @@ class App(QObject):
                 self.st.get('icon_picked', {}).pop(title, None)
             save_settings(self.st)
         url = lambda p: QUrl.fromLocalFile(p).toString() if p else ''  # noqa: E731
-        default_icon = icon_url(pipeline.tool('make_game_title').vc_icon_pixels(self.game.icon)) if self.game and self.game.icon and not icon else ''
+        default_icon = self.vc_icon(self.game) if self.game and self.game.icon and not icon else ''
         own = bool(self.game) and (picked(path) or bool(icon) or self.st.get('art', {}).get(f'{self.game.title_id:016x}') == '')  # findArt undoes it
         self.set(artText=source(path) if path else NO_ART, hasArt=bool(path or icon), artUrl=url(path), artOwn=own,
                  iconText=CUSTOM if icon else NO_ICON_ART, hasIconArt=bool(icon), iconArtUrl=url(icon) or default_icon,
                  tileUrl=url(icon) or default_icon or url(path))
         if remember:
             self.refresh_library()
+
+    def vc_icon(self, game):
+        """The Wii U Menu icon a build gives the game by default (its own icon in the Virtual Console frame), as a picture for the window.
+        Drawing it takes most of a second in Python, so it's kept: in memory, and as a PNG in the covers folder. One not drawn yet is drawn on
+        a worker, and the game's plain icon shows meanwhile; a check run unseen draws it at once, to look at it."""
+        key = f'{game.title_id:016x}'
+        digest = hashlib.sha1(repr(game.icon).encode()).hexdigest()[:12]
+        if (key, digest) in self.vc_cache:
+            return self.vc_cache[key, digest]
+        path = os.path.join(covers_folder(), f'vc_{key}_{digest}.png')
+        if os.path.isfile(path):
+            with open(path, 'rb') as f:
+                url = 'data:image/png;base64,' + base64.b64encode(f.read()).decode()
+            self.vc_cache[key, digest] = url
+            return url
+
+        def draw():
+            rows = pipeline.tool('make_game_title').vc_icon_pixels(game.icon)
+            url = icon_url(rows)
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path + '.part', 'wb') as f:
+                    f.write(base64.b64decode(url.split(',', 1)[1]))
+                os.replace(path + '.part', path)
+            except OSError:
+                pass  # drawn again next time
+            self.vc_cache[key, digest] = url
+            return url
+        if QGuiApplication.platformName() == 'offscreen':
+            return draw()
+        if (key, digest) not in self.vc_drawing:
+            self.vc_drawing.add((key, digest))
+            threading.Thread(target=lambda: self.updateEvent.emit('vcicon', (key, draw())), daemon=True).start()
+        return icon_url(game.icon)  # its own icon until the framed one is drawn
+
+    def vc_icon_ready(self, value):
+        key, url = value
+        if self.game and f'{self.game.title_id:016x}' == key and not self.icon_art:
+            self.set(iconArtUrl=url, tileUrl=url)
 
     @Slot()
     def setArtKey(self):
@@ -952,11 +1602,111 @@ class App(QObject):
         self.set(soundSet=os.path.isfile(BOOT_SOUND))
 
     @Slot(str)
+    def setWiiuAddress(self, address):
+        """the console's address on the network, for sending games to it (wiiu_ftp.py)"""
+        address = address.strip()
+        if address and not all(c.isalnum() or c in '.-:' for c in address):
+            self.set(wiiuState=self.translate("That isn't an address: it looks like 192.168.1.23."))
+            return
+        self.st['wiiu_address'] = address
+        save_settings(self.st)
+        self.set(wiiuAddress=address, wiiuState='')
+        self.refresh_files()
+
+    @Slot()
+    def testWiiu(self):
+        address = self.st.get('wiiu_address', '')
+        if not address:
+            self.set(wiiuState=self.translate("Fill in the Wii U's address first."))
+            return
+        self.set(wiiuState=self.translate('Asking the Wii U...'))
+
+        def work():
+            try:
+                said = wiiu_ftp.check(address)
+            except wiiu_ftp.SendError as e:
+                said = str(e)
+            self.updateEvent.emit('wiiu', said)
+        threading.Thread(target=work, daemon=True).start()
+
+    @Slot()
+    def findCoverChoices(self):
+        """start-up art to choose from (covers.banner_choices), looked for off the window's thread"""
+        if not self.game:
+            return
+        game, name, key, folder = self.game, self._s['gameName'], self.st.get('sgdb_key'), covers_folder()
+        title = f'{game.title_id:016x}'
+        self.set(coverState='looking', coverChoices=[])
+
+        def work():
+            try:
+                found = covers.banner_choices(name, key, folder, title, game.product or '', also=lambda: covers.other_names(game.product, folder))
+            except Exception as e:  # BadKey, or no connection: said in the window
+                found = e
+            self.updateEvent.emit('covers', (title, found))
+        threading.Thread(target=work, daemon=True).start()
+
+    @Slot(str)
+    def pickCover(self, path):
+        """one of the choices as the game's start-up art, kept for it; its icon stays as it is"""
+        if self.game and os.path.isfile(path):
+            self.set_art(path, self.icon_art)
+
+    @Slot()
+    def useGameJingle(self):
+        """the game's own HOME Menu jingle, out of its banner (jingle.py), as this game's start-up sound"""
+        if not self.game:
+            return
+        sound = os.path.join(GAME_SOUNDS, f'{self.game.title_id:016x}.btsnd')
+        try:
+            data = jingle.boot_sound(self.game.path, self.st['keys'], pipeline.tool('make_boot_sound').btsnd)
+            os.makedirs(os.path.dirname(sound), exist_ok=True)
+            with open(sound, 'wb') as f:
+                f.write(data)
+        except (jingle.JingleError, dumps.DumpError, OSError, ValueError, struct.error) as e:
+            self.tell("The game's jingle can't be used", str(e), 'error')
+            return
+        self.set_game_sound(sound)
+        self.previewSound('game')
+
+    @Slot(str)
+    def previewSound(self, which):
+        """plays this game's start-up sound, or the one for every game, through the PC's speakers"""
+        path = self.game_sound if which == 'game' else BOOT_SOUND
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            with open(path, 'rb') as f:
+                wav = jingle.btsnd_to_wav(f.read())
+            out = os.path.join(tempfile.gettempdir(), '3diiu_preview.wav')
+            with open(out, 'wb') as f:
+                f.write(wav)
+        except (OSError, jingle.JingleError, struct.error) as e:
+            self.tell("That sound can't be played", str(e), 'error')
+            return
+        if WIN:
+            import winsound
+            winsound.PlaySound(out, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        else:
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(out))
+
+    @Slot(str)
     def removeExtra(self, kind):
         self.set_extra(kind, None)
 
     def set_extra(self, kind, d, what=''):
         setattr(self, kind, d)
+        if self.game and not self.restoring:  # remembered for the game: it opens with them next time
+            kept = self.st.setdefault('extras', {}).setdefault(f'{self.game.title_id:016x}', {})
+            path = d if kind == 'mod' else d.path if d else None
+            if path:
+                kept[kind] = path
+            else:
+                kept.pop(kind, None)
+                if not kept:
+                    del self.st['extras'][f'{self.game.title_id:016x}']
+            save_settings(self.st)
         if kind == 'mod':
             self.set(modText=f'{what}  ·  {os.path.basename(d)}' if d else 'None', hasMod=d is not None)
             if self.game:
@@ -1062,6 +1812,8 @@ class App(QObject):
 
     @Slot(str)
     def setTarget(self, t):
+        if t not in ('card', 'folder', 'wiiu'):
+            return
         self.st['target'] = t
         self.set(target=t)
         self.refresh_files()
@@ -1134,6 +1886,7 @@ class App(QObject):
     def pickCard(self, path):
         self.st['card'] = path
         self.setTarget('card')
+        self.refresh_cards()
 
     @Slot()
     def refreshCards(self):
@@ -1145,7 +1898,8 @@ class App(QObject):
         if self.st.get('card') not in [path for path, _ in cards]:
             # chosen without asking only where it can't be some other disk: removable, or set up for a Wii U, never a USB hard drive
             self.st['card'] = next((path for path, removable in cards if removable or wiiu_card(path)), '')
-        self.set(cards=[dict(path=path, label=f'{path}    {"set up for a Wii U" if wiiu_card(path) else "removable drive" if removable else "card reader"}')
+        self.set(cards=[dict(path=path, label=f'{path}    {"set up for a Wii U" if wiiu_card(path) else "removable drive" if removable else "card reader"}',
+                             wiiu=wiiu_card(path), chosen=path == self.st.get('card'))
                         for path, removable in cards])
 
     def refresh_files(self):
@@ -1154,6 +1908,8 @@ class App(QObject):
         card, folder = self.st.get('card', ''), self.st.get('folder', '')
         if self._s['target'] == 'card':
             dest = f'{card}   {"Wii U card" if os.path.isdir(os.path.join(card, "wiiu")) else "SD card"}' if card else 'No SD card found'
+        elif self._s['target'] == 'wiiu':
+            dest = f'Wii U at {self.st["wiiu_address"]}' if self.st.get('wiiu_address') else "Set the Wii U's address in Settings"
         else:
             dest = short(folder, 40) if folder else 'Choose a folder...'
         have = decrypt.have_keys(keys)
@@ -1163,7 +1919,7 @@ class App(QObject):
         self.set(sysOk=system, sysText=(source or 'Found') if system else 'Folder with 0004009b')
         self.set(keysOk=have, keysNeeded=needed and not have,
                  keysText=short(keys, 26) if have else 'Folder with boot9.bin' if needed else 'Only for encrypted dumps',
-                 otpOk=otp_ok(otp), otpText=short(otp, 26) if otp_ok(otp) else 'Not found yet', destText=dest)
+                 otpOk=otp_ok(otp), otpText=short(otp, 26) if otp_ok(otp) else 'Not found yet', destText=self.translate(dest))
 
     # ---- updates (updater.py): every call that reaches the network or the disk runs on a worker, which reports through updateEvent
     @Slot()
@@ -1178,8 +1934,11 @@ class App(QObject):
         except Exception:  # started() must run whatever happens to the connection
             pass
         threading.Thread(target=updater.started, daemon=True).start()  # it waits on the launch record's lock
+        if QGuiApplication.platformName() != 'offscreen':
+            self.player.start()
         if FROZEN and updater.tag_key(self._s['releaseTag']):  # a development build checks only when asked
             self.auto_check.start()
+            QTimer.singleShot(6000, self.refreshCompat)  # new playtests, without a new app
 
     def set_aside(self, failed):
         """whether a release newer than this app failed to start here: older failures it has moved past aren't worth a note"""
@@ -1270,6 +2029,23 @@ class App(QObject):
     @Slot(str, object)
     def update_event(self, what, value):
         """a worker's result, on the window's thread"""
+        if what == 'compat':
+            self.compat_fetched(value)
+            return
+        if what == 'vcicon':
+            self.vc_icon_ready(value)
+            return
+        if what == 'wiiu':
+            self.set(wiiuState=self.translate(value))
+            return
+        if what == 'covers':
+            title, found = value
+            if self.game and f'{self.game.title_id:016x}' == title:
+                if isinstance(found, Exception):
+                    self.set(coverState='badkey' if isinstance(found, covers.BadKey) else 'failed', coverChoices=[])
+                else:
+                    self.set(coverState='done', coverChoices=[dict(path=p, url=QUrl.fromLocalFile(p).toString(), source=source(p)) for p in found])
+            return
         if what == 'checked':
             self.check_job = None  # its last act was to send this: a check asked for meanwhile can start, though the thread may not have ended
             release, asked, failed, ready = value
@@ -1318,7 +2094,16 @@ class App(QObject):
         if not otp_ok(self.st.get('otp', '')):
             self.tell('otp.bin is missing', 'Choose your Wii U\'s otp.bin: it should be exactly 1024 bytes.', 'warn')
             return
-        dest = self.st.get('card', '') if self._s['target'] == 'card' else self.st.get('folder', '')
+        ftp = self.st.get('wiiu_address', '') if self._s['target'] == 'wiiu' else ''
+        if self._s['target'] == 'wiiu':
+            if not ftp:
+                self.destWanted.emit()
+                self.tell('Where is the Wii U?', "Fill in your Wii U's address under Settings, or choose an SD card or a folder.", 'warn')
+                return
+            dest = os.path.join(self.build_folder(), 'to_wiiu')  # built here, then sent over the network
+            os.makedirs(dest, exist_ok=True)
+        else:
+            dest = self.st.get('card', '') if self._s['target'] == 'card' else self.st.get('folder', '')
         if not dest or not os.path.isdir(dest):
             self.destWanted.emit()
             self.tell('Where should it go?', 'Choose an SD card or a folder for the game.', 'warn')
@@ -1359,7 +2144,9 @@ class App(QObject):
         if self._s['gameLanguage']:
             argv += ['--language', self._s['gameLanguage']]
         env = dict(os.environ, PYTHONIOENCODING='utf-8', THREEDII_BUILD=self.build_folder())
-        return BuildJob(self._s['gameName'], tuple(argv), dest, card, env, system)
+        title_id = getattr(self.game, 'title_id', None)
+        return BuildJob(self._s['gameName'], tuple(argv), dest, card, env, system, game_path=self.game.path,
+                        title=f'{title_id:016x}' if isinstance(title_id, int) else '', ftp=ftp)
 
     def refresh_queue(self):
         rows = [dict(name=job.name, status=job.status, detail=job.detail) for job in self.jobs]
@@ -1412,8 +2199,10 @@ class App(QObject):
 
     def launch_build(self, job):
         self.active_build = job
+        job.started = time.time()
         self.log_lines, self.result, self.cancelled = [], None, False
-        stages = [n for n, _ in pipeline.STAGES if n != 'Copying' or job.card]
+        stages = [n for n, _ in pipeline.STAGES if n != 'Copying' or job.card] + (['Sending to the Wii U'] if job.ftp else [])
+        self.upload_stop = threading.Event()
         self.set(building=True, buildName=job.name, view='building', stages=stages, stage=0,
                  failed=False, progress=0.0, detail='Starting...', log='', resultText='', where='')
         if job.system_folder and not os.path.isdir(job.system_folder):
@@ -1429,6 +2218,18 @@ class App(QObject):
         else:
             threading.Thread(target=self.read, args=(self.proc,), daemon=True).start()
         self.timer.start(100)
+
+    def send_to_wiiu(self, folder, address):
+        """on a thread: the built game to the console's install folder; the copy on this PC goes once it's there"""
+        try:
+            where = wiiu_ftp.send(folder, address, progress=lambda pc: self.lines.put(f'@progress {pc}'), cancelled=self.upload_stop.is_set)
+            self.lines.put(f"The game is on the Wii U's SD card in {where}.")
+            shutil.rmtree(folder, ignore_errors=True)
+            self.lines.put('@done ' + where)
+        except wiiu_ftp.SendError as e:
+            self.lines.put('@error ' + str(e) + f' The build is still on this PC in {folder}.')
+        finally:
+            self.lines.put(None)
 
     def read(self, proc):
         try:
@@ -1467,6 +2268,13 @@ class App(QObject):
             self.logChanged.emit()
         if not done:
             return
+        job = self.active_build
+        if job and job.ftp and not job.sent and not self.cancelled and self.result and self.result.startswith('@done '):
+            job.sent = True  # built: now over the network, its lines coming through the same queue
+            self.proc, folder, self.result = None, self.result[6:], None
+            self.set(stage=self._s['stages'].index('Sending to the Wii U'), progress=0.0, detail='Sending to the Wii U...')
+            threading.Thread(target=self.send_to_wiiu, args=(folder, job.ftp), daemon=True).start()
+            return
         self.timer.stop()
         job, self.active_build = self.active_build, None
         self.proc = None
@@ -1475,9 +2283,13 @@ class App(QObject):
             job.status, job.detail = 'Done', where
             msg = (f'{job.name} is on your SD card, in install\\{os.path.basename(where)}. Put the card in your Wii U and install it with WUP '
                    f'Installer GX2.' if job.card else
+                   f"{job.name} is on your Wii U's SD card, in {where}. Install it with WUP Installer GX2." if job.ftp else
                    f'The WUP is in {where}. Copy it to your SD card\'s install folder and install it with WUP Installer GX2.')
-            self.set(building=False, view='done', stage=len(self._s['stages']), where=where, resultText=msg + ' If an older build of it is installed, '
-                                                                                                            'delete that first.')
+            self.set(building=False, view='done', stage=len(self._s['stages']), where=where,
+                     resultText=self.translate(msg) + ' ' + self.translate('If an older build of it is installed, delete that first.'))
+            self.record(job, True, where)
+            self.player.play('done')
+            self.notify_done(f'{job.name} is built', 'Ready to install on your Wii U.')
         elif self.cancelled:
             job.status = 'Cancelled'
             self.set(building=False, view='form')
@@ -1485,6 +2297,9 @@ class App(QObject):
             job.status = 'Failed'
             job.detail = self.result[7:] if self.result else self.log_lines[-1] if self.log_lines else 'The build stopped.'
             self.set(building=False, view='failed', failed=True, resultText=job.detail)
+            self.record(job, False, job.detail)
+            self.player.play('error')
+            self.notify_done(f'{job.name} didn\'t build', job.detail[:200])
         if job in self.jobs:
             self.refresh_queue()
             self.start_next_build()
@@ -1492,6 +2307,9 @@ class App(QObject):
     @Slot()
     def cancel(self):
         self.set(queueRunning=False)
+        if getattr(self, 'upload_stop', None) and self.active_build and self.active_build.sent:
+            self.cancelled = True
+            self.upload_stop.set()
         if self.proc and self.proc.poll() is None:
             self.cancelled = True
             self.set(detail='Stopping...')
@@ -1519,7 +2337,8 @@ class App(QObject):
         return self._s['building'] or self._s['queueRunning']
 
     def stop_for_close(self):
-        """the app is quitting: a build and an update download stop with it"""
+        """the app is quitting: a build, an update download and the sounds stop with it"""
+        self.player.stop()
         self.cancel()
         self.cancelUpdate()
 

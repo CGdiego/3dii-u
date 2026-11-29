@@ -33,12 +33,12 @@ gui.settings_file = lambda: settings  # the user's settings are never read or wr
 gui.updater.home = lambda: os.path.join(base, 'app')  # nor the downloaded versions' folder
 gui.pipeline.WORK = os.path.join(base, 'work')  # use the test's own workspace lock
 os.makedirs(os.path.join(base, 'keys'))
-json.dump({'keys': os.path.join(base, 'keys')}, open(settings, 'w'))  # an empty key folder: the user's keys are never looked at
+json.dump({'keys': os.path.join(base, 'keys'), 'language': 'en'}, open(settings, 'w'))  # an empty key folder: the user's keys are never looked at
 try:
     # a saved layout whose window won't load: the modern window comes up instead, and the setting goes back to it
     broken = os.path.join(base, 'Broken.qml')
     open(broken, 'w').write('import QtQuick\nWindow { nothing here }\n')
-    json.dump({'keys': os.path.join(base, 'keys'), 'layout': 'simple'}, open(settings, 'w'))
+    json.dump({'keys': os.path.join(base, 'keys'), 'layout': 'simple', 'language': 'en'}, open(settings, 'w'))
     real_window_qml = gui.window_qml
     gui.window_qml = lambda layout: QUrl.fromLocalFile(broken) if layout == 'simple' else real_window_qml(layout)
     qt, engine, state = gui.create(['test'])
@@ -93,13 +93,18 @@ try:
     state.set(hasGame=True, gameName='A game', badge='Untested', icon=icon, hasArt=True, artUrl=QUrl.fromLocalFile(art).toString(),
               library=[dict(path='C:/a.3ds', name='One', icon=icon, cover='', current=True), dict(path='C:/b.3ds', name='Two', icon=icon, cover='', current=False)],
               cards=[dict(path='E:\\', label='E:\\    set up for a Wii U'), dict(path='F:\\', label='F:\\    removable drive')])
-    for page in ('games', 'help', 'build'):
+    for page in ('games', 'game', 'builds', 'compat', 'settings', 'help'):
         win.setProperty('page', page)
         settle(f'page {page}')
-        assert named_pills(f'page {page}')
-    win.setProperty('page', 'games')
-    games_page = next(p for p in items(QQuickWindow.contentItem(win)) if p.property('viewMode') is not None)
-    games_page.setProperty('viewMode', 'compat')
+        assert named_pills(f'page {page}'), page
+    game_page = next(p for p in items(QQuickWindow.contentItem(win)) if p.property('tab') is not None)
+    win.setProperty('page', 'game')
+    for tab in ('extras', 'saves', 'look', 'dest', 'adv'):
+        game_page.setProperty('tab', tab)
+        settle(f'game tab {tab}')
+        assert named_pills(f'game tab {tab}')
+    win.setProperty('page', 'compat')
+    games_page = win.findChild(QObject, 'compatPage')
     settle('compat list view')
     assert named_pills('compat list view')
     catalog = {g['program_id']: g for g in state.compatList}
@@ -118,8 +123,8 @@ try:
         assert (persona['name'] in texts) == (f != 'wiiu')
         assert ('Wii U · ' + usa['wiiu_note'] in texts) == (f != 'cemu')
         assert ('Cemu · ' + usa['cemu_note'] in texts) == (f != 'wiiu')
-    games_page.setProperty('viewMode', 'library')
-    settle('library view restored')
+    games_page.setProperty('platformFilter', 'all')
+    settle('every platform again')
     for result, badge in ((miku, 'Plays on Wii U'), (persona, 'Plays in Cemu')):
         state.game = SimpleNamespace(title_id=int(result['program_id'], 16))
         assert gui.pipeline.profile_for(state.game) is None
@@ -128,19 +133,17 @@ try:
     state.game = None
     win.setProperty('openFaq', 0)
     settle('an open answer')
-    menu = win.findChild(QObject, 'cardMenu')
-    menu.setProperty('visible', True)
-    settle('the card menu')
-    assert not win.findChild(QObject, 'pages').property('enabled'), 'Tab reaches the pages behind the card menu'
-    menu.setProperty('visible', False)
     state.set(hasGame=True, hasArt=True, artOwn=True, hasIconArt=True, hasBezel=True, hasPadArt=True, hasGameSound=True, artText='A picture.png', iconText='An icon.png',
-              bezelText='A bezel.png', padArtText='A GamePad picture.png', gameSoundText=gui.CUSTOM)  # every line of the art menu
-    menu = win.findChild(QObject, 'artMenu')
-    art_pill = next(p for p in items(QQuickWindow.contentItem(win)) if p.objectName() == 'pill' and p.property('accessibleName') == 'Art and icon')
-    QMetaObject.invokeMethod(menu, 'openAt', Q_ARG('QVariant', art_pill))  # as the pill does: under it, its first line focused
-    settle('the art menu')
-    assert menu.property('visible') and not win.findChild(QObject, 'pages').property('enabled'), 'Tab reaches the pages behind the art menu'
-    menu.setProperty('visible', False)
+              bezelText='A bezel.png', padArtText='A GamePad picture.png', gameSoundText=gui.CUSTOM)  # every line of Look and sound
+    win.setProperty('page', 'game')
+    game_page.setProperty('tab', 'look')
+    settle('every picture and sound chosen')
+    assert named_pills('look and sound, all chosen')
+    labels = [p.property('accessibleName') for p in items(QQuickWindow.contentItem(win)) if p.objectName() == 'pill' and p.isVisible()]
+    for wanted in ('Restore the default art', 'Remove the bezel', "Remove the game's sound", 'Remove the GamePad picture', 'Remove the icon picture',
+                   'Remove the art and icon'):
+        assert wanted in labels, f'{wanted!r} is missing once there is something to remove'
+    game_page.setProperty('tab', 'extras')
     state.set(hasGame=False, hasArt=False, artOwn=False, hasIconArt=False, hasBezel=False, hasPadArt=False, hasGameSound=False, artText=gui.NO_ART, iconText=gui.NO_ART,
               bezelText=gui.NO_BEZEL, padArtText=gui.NO_PAD_ART, gameSoundText=gui.NO_GAME_SOUND)
     stages = ['Reading', 'Recompiling', 'Packing']
@@ -148,13 +151,12 @@ try:
         state.set(view=view, stages=stages, stage=1, failed=view == 'failed', building=view == 'building', resultText='x', log='a\nb')
         win.setProperty('showLog', view == 'failed')
         settle(f'view {view}')
-    # Build with nowhere to put the game (#29): "Put it on" starts under the window's edge, and comes into view, whole, under the message
-    column = win.findChild(QObject, 'buildColumn')
+    # Build with nowhere to put the game (#29): the game page opens on its Destination tab, under the message
+    win.setProperty('page', 'games')
+    game_page.setProperty('tab', 'extras')
     state.setTarget('card')
     state.st['card'] = ''
     settle('no card chosen')
-    card = next(i for i in items(QQuickWindow.contentItem(win)) if i.property('text') == 'Put it on').parentItem()
-    assert card.mapToItem(column, 0, 0).y() >= column.property('height'), '"Put it on" is in view already: this check shows nothing'
     real_otp_ok, gui.otp_ok, state.game = gui.otp_ok, lambda path: True, object()
     try:
         state.build()
@@ -162,11 +164,9 @@ try:
     finally:
         gui.otp_ok, state.game = real_otp_ok, None
     assert state.dialog['title'] == 'Where should it go?', state.dialog
-    top = card.mapToItem(column, 0, 0).y()
-    assert 0 <= top and top + card.property('height') <= column.property('height'), f'"Put it on" is not all in view: {top}'
-    assert column.property('contentY') <= column.property('contentHeight') - column.property('height'), 'scrolled past the end'
+    assert win.property('page') == 'game' and game_page.property('tab') == 'dest', (win.property('page'), game_page.property('tab'))
+    assert not win.findChild(QObject, 'pages').property('enabled'), 'Tab reaches the pages behind the message'
     state.answer(True)
-    column.setProperty('contentY', 0)
     settle('the message closed')
     for yes in ('Yes', 'Sure'):  # two questions queued: the second starts on its own yes button too
         state.dialogs.append(dict(title='A question with a title long enough to wrap onto a second line', message='A message', yes=yes, no='No',
@@ -292,12 +292,13 @@ try:
     done('a check asked during the automatic one')
     assert calls['check'][-2:] == [True, False] and state.updateState == 'available', (calls['check'], state.updateState)
     assert state.updateTitle == 'Builder 9.9' and len(state.updateNotes) == 400
-    win.setProperty('page', 'build')
+    win.setProperty('page', 'games')
     settle('the offer')
     pill('Update')
-    win.setProperty('page', 'help')
-    settle('the offer on the Help page')
-    win.setProperty('page', 'build')
+    win.setProperty('page', 'settings')
+    settle('the offer on the Settings page')
+    state.set(hasGame=True)
+    win.setProperty('page', 'game')
 
     seen.clear()
     state.startUpdate()
@@ -347,6 +348,8 @@ try:
 
     held = threading.Event()
     up.current, up.hand_over = lambda own: 'new.exe', lambda exe, argv: held.wait(10)
+    state.set(hasGame=True)
+    win.setProperty('page', 'game')  # where Build It! is
     state.restartForUpdate()
     settle('restarting')
     assert state.updateState == 'restarting' and not pill('Build It!').property('enabled'), 'a build can start during the restart'

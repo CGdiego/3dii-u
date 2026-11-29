@@ -241,6 +241,57 @@ def first(items, sizes):
     return None
 
 
+def sgdb_game(name, key, base=SGDB, also=None):
+    """SteamGridDB's game of that name, or of one of its names elsewhere (also: a function giving them, asked only when the site has nothing by
+    this one), or else the first whose name holds one of them or is held by one (a subtitle more or less): the site's other answers are other
+    games. None where it has none."""
+    answers = []  # (a name of the game, the site's games for it)
+
+    def ask(n):
+        """the site's games for this name, kept in answers: whether one has exactly that name"""
+        wanted = plain(n)
+        games = [(plain(g.get('name', '')), g) for g in asked('/search/autocomplete/' + urllib.parse.quote(n, safe=''), key, base)]
+        answers.append((wanted, games))
+        return any(found == wanted for found, _ in games)
+
+    if not ask(name) and also:
+        for other in also():
+            if plain(other) not in (wanted for wanted, _ in answers) and ask(other):
+                break
+    return next((g for wanted, games in answers for found, g in games if found == wanted),
+                next((g for wanted, games in answers for found, g in games if found and (found in wanted or wanted in found)), None))
+
+
+def banner_choices(name, key, folder, title_id, product='', base=SGDB, also=None, most=6):
+    """Start-up art to choose from, as paths downloaded into folder: SteamGridDB's wide banners for the game (with the player's key, the
+    site's best first, most of them), GameTDB's cover, and libretro's picture of its title screen. Whatever can't be had is left out; BadKey if
+    the key is wrong."""
+    found = []
+    if key:
+        try:
+            game = sgdb_game(name, key, base, also)
+            if game:
+                filters = 'types=static&nsfw=false&humor=false&mimes=image/png,image/jpeg'
+                grids = [i for i in asked(f'/grids/game/{game["id"]}?dimensions=920x430,460x215&{filters}', key, base) if i.get('url')]
+                for item in grids[:most]:
+                    stem = os.path.join(folder, f'sgdb_{title_id}_choice_{item.get("id", len(found))}')
+                    path = kept(stem) or keep(fetch(item['url']), stem)
+                    if path:
+                        found.append(path)
+        except BadKey:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            pass
+    for get in (lambda: cover(product, folder), lambda: title_screen(product, [name] + list(also() if also else []), folder)):
+        try:
+            path = get()
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            path = None
+        if path and path not in found:
+            found.append(path)
+    return found
+
+
 def steamgriddb(name, key, folder, title_id, base=SGDB, also=None):
     """This game's banner and icon from SteamGridDB, as {'banner': path or None, 'icon': path or None}, downloaded into folder if they
     aren't there yet. The game is the one of that name, or of one of its names elsewhere (also: a function giving them, asked only when the
@@ -251,21 +302,7 @@ def steamgriddb(name, key, folder, title_id, base=SGDB, also=None):
     if all(have.values()):
         return have
     try:
-        answers = []  # (a name of the game, the site's games for it)
-
-        def ask(n):
-            """the site's games for this name, kept in answers: whether one has exactly that name"""
-            wanted = plain(n)
-            games = [(plain(g.get('name', '')), g) for g in asked('/search/autocomplete/' + urllib.parse.quote(n, safe=''), key, base)]
-            answers.append((wanted, games))
-            return any(found == wanted for found, _ in games)
-
-        if not ask(name) and also:
-            for other in also():
-                if plain(other) not in (wanted for wanted, _ in answers) and ask(other):
-                    break
-        game = next((g for wanted, games in answers for found, g in games if found == wanted),
-                    next((g for wanted, games in answers for found, g in games if found and (found in wanted or wanted in found)), None))
+        game = sgdb_game(name, key, base, also)
         if not game:
             return have
         filters = 'types=static&nsfw=false&humor=false&mimes=image/png,image/jpeg'

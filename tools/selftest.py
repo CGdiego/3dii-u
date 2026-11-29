@@ -329,7 +329,7 @@ def main():
         'builder app': [[py, ROOT + '/builder/test_app.py'], [py, ROOT + '/builder/test_pipeline_outputs.py']],
         'builder input validation': [[py, ROOT + '/builder/test_input_validation.py']],
         'builder lifecycle': [[py, ROOT + '/tools/test_builder_lifecycle.py']],
-        'builder window': [[py, ROOT + '/builder/test_window.py'], [py, ROOT + '/builder/test_cards.py']],
+        'builder window': [[py, ROOT + '/builder/test_window.py'], [py, ROOT + '/builder/test_window_features.py'], [py, ROOT + '/builder/test_saves_sound_send.py'], [py, ROOT + '/builder/test_cards.py']],
         'builder updater': [[py, ROOT + '/builder/test_updater.py']],
         'DLC reader': [[py, ROOT + '/builder/selftest.py']],
         'Download Play content': [[py, ROOT + '/builder/test_dlp_content.py']],
