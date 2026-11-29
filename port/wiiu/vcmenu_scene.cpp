@@ -443,7 +443,8 @@ void Scene::detach(int node) {
 void Scene::destroy(int node) {
     if (node < 0 || !nodes[node].alive) return;
     for (int c : std::vector<int>(nodes[node].children)) destroy(c);
-    for (int ci : nodes[node].comps)
+    // (copies: a script's call may make nodes and components, and the vectors move)
+    for (int ci : std::vector<int>(nodes[node].comps))
         if (comps[ci].kind == SCRIPT && comps[ci].started) call(ci, "stop");
     detach(node);
     nodes[node].alive = false;
@@ -452,7 +453,7 @@ void Scene::destroy(int node) {
 // the scripts under a node that hasn't started them: children before their parents, as a parent's start may use what its children's set up
 void Scene::start_scripts(int node) {
     for (int c : std::vector<int>(nodes[node].children)) start_scripts(c);
-    for (int ci : nodes[node].comps)
+    for (int ci : std::vector<int>(nodes[node].comps))  // (a copy: a start may make nodes, and nodes move)
         if (comps[ci].kind == SCRIPT && !comps[ci].started) {
             comps[ci].started = true;
             call(ci, "start");
@@ -855,11 +856,12 @@ void Scene::update(float dt, const Input &now) {
         if (nodes[comps[ci].node].alive) call(ci, "update", dt);
     // the animations
     look();
+    // By index, and looked up again after each script call: an event's listener may make components (a prefab), which moves comps
     for (size_t ci = 0; ci < comps.size(); ci++) {
-        Component &a = comps[ci];
-        if (a.kind != ANIMATOR || a.anim < 0 || !nodes[a.node].alive) continue;
-        const Animation &an = anims[a.anim];
-        if (a.enabled && a.playing) {
+        if (comps[ci].kind != ANIMATOR || comps[ci].anim < 0 || !nodes[comps[ci].node].alive) continue;
+        const Animation &an = anims[comps[ci].anim];
+        if (comps[ci].enabled && comps[ci].playing) {
+            Component &a = comps[ci];
             const float was = a.time;
             a.time += dt * a.speed;
             bool ended = false;
@@ -871,10 +873,11 @@ void Scene::update(float dt, const Input &now) {
                 else a.time = 0, ended = true;
             }
             a.dirty = true;
+            const float now = a.time, speed = a.speed;
             // its events passed over, to the listener's onAnimationEvent(name, its time, when)
             const int listener = a.listener.empty() ? -1 : component_by_id(a.listener);
             for (const auto &e : an.events) {
-                const bool crossed = a.speed >= 0 ? was < e.first && a.time >= e.first : was > e.first && a.time <= e.first;
+                const bool crossed = speed >= 0 ? was < e.first && now >= e.first : was > e.first && now <= e.first;
                 if (!crossed || listener < 0) continue;
                 push_table(*this, listener);
                 lua_getfield(lua, -1, "onAnimationEvent");
@@ -882,7 +885,7 @@ void Scene::update(float dt, const Input &now) {
                     lua_pushvalue(lua, -2);
                     lua_pushstring(lua, e.second.c_str());
                     lua_pushnumber(lua, e.first);
-                    lua_pushnumber(lua, a.time);
+                    lua_pushnumber(lua, now);
                     if (lua_pcall(lua, 4, 0, 0) != LUA_OK) {
                         if (lua_errors++ < 20) log("[vcmenu] onAnimationEvent: %s", lua_tostring(lua, -1));
                         lua_pop(lua, 1);
@@ -892,11 +895,11 @@ void Scene::update(float dt, const Input &now) {
                 }
                 lua_pop(lua, 1);
             }
-            if (ended) a.playing = false;
+            if (ended) comps[ci].playing = false;
         }
-        if (a.dirty && a.enabled) {
-            apply(a);
-            a.dirty = false;
+        if (comps[ci].dirty && comps[ci].enabled) {
+            apply(comps[ci]);
+            comps[ci].dirty = false;
         }
     }
 }
