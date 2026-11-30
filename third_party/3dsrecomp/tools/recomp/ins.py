@@ -47,6 +47,11 @@ class Ins:
         return COND_C[self.cond]
 
     @property
+    def has_inline_call_data(self):
+        # An ARM call synthesized from a write to PC can use a return after inline metadata.
+        return self.kind == ICALL and not self.thumb and self.size > 4
+
+    @property
     def falls_through(self):
         """Can execution continue at addr+size?"""
         if self.cond != 14:

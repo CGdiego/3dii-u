@@ -18,6 +18,7 @@ static void *callee_symbol(void *, const char *);
 #undef dlopen
 #undef dlsym
 
+GameInfo g_game;
 std::string g_save_base = ".";
 volatile u32 rt_preempt_flag;
 void watch_report() {}

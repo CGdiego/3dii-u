@@ -36,7 +36,7 @@ def main():
         oracle.make_analytical(reference)
         proof = oracle.verify(output, 'software', reference, folder / 'png')
         assert proof['match'], json.dumps(proof)
-        print('Production software GPU: 6 analytical frames, exact RGBA match, no masked pixels')
+        print('Production software GPU: 8 analytical frames, exact RGBA match, no masked pixels')
 
 
 if __name__ == '__main__':

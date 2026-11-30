@@ -42,6 +42,7 @@ def main():
     production += '\n' + source[source.index('static u32 lcd_buffer_size('):source.index('// The top screen as its LCD buffer holds it')]
     production += '\n' + function(source, 'bool transfer_source(const Surface &s) {')
     production += '\n' + function(source, 'void forget_unused()')
+    production += '\n' + function(source, 'bool gx2_memory_fill(')
     production += '\n' + '\n'.join(function(source, signature) for signature in (
         'bool share_depth_block(', 'void apply_scale(', 'GX2Surface depth_storage_layout(',
         'void take_depth_block(', 'static void relieve_mem1() {',

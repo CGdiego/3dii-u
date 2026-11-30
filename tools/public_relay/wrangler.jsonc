@@ -1,0 +1,6 @@
+{
+  "name": "3dii-u-rooms",
+  "main": "rooms.mjs",
+  "compatibility_date": "2026-11-27",
+  "vars": { "ROOMS": [] }
+}

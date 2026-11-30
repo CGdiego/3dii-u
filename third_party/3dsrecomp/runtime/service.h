@@ -67,3 +67,6 @@ void init_services();
 Handle new_session(std::shared_ptr<Service> s);
 
 }  // namespace kernel
+
+// Only use on services with value-owned fields and no resource-owning destructor.
+#define SERVICE_CHECKPOINT(T, ...)

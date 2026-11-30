@@ -1,6 +1,7 @@
 // Execute the production deferred-readback body with controllable GPU/allocator stand-ins.
 #include "surface_readback.h"
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>

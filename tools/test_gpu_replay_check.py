@@ -164,7 +164,7 @@ class ReplayGate(unittest.TestCase):
         raw.mkdir()
         for name in raw_gate.CASES:
             (raw / (name + '.rgba')).write_bytes(b'')
-        counters = {'backend': 'productionGX2', 'native_draws': 6, 'immediate_native_draws': 1, 'immediate_cpu_runs': 0, 'cpu_batches': 0, 'cpu_draws': 0,
+        counters = {'backend': 'productionGX2', 'native_draws': 9, 'immediate_native_draws': 1, 'immediate_cpu_runs': 0, 'cpu_batches': 0, 'cpu_draws': 0,
                     'cpu_vertices': 0, 'cpu_route': 0, 'pixel_misses': 0, 'shader_miss_bytes': 0,
                     'resolution': 480, 'diagnostic_1x': False, 'pass': True}
         def rejected(message):

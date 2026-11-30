@@ -33,12 +33,12 @@ gui.settings_file = lambda: settings  # the user's settings are never read or wr
 gui.updater.home = lambda: os.path.join(base, 'app')  # nor the downloaded versions' folder
 gui.pipeline.WORK = os.path.join(base, 'work')  # use the test's own workspace lock
 os.makedirs(os.path.join(base, 'keys'))
-json.dump({'keys': os.path.join(base, 'keys')}, open(settings, 'w'))  # an empty key folder: the user's keys are never looked at
+json.dump({'keys': os.path.join(base, 'keys'), 'language': 'en'}, open(settings, 'w'))  # an empty key folder: the user's keys are never looked at
 try:
     # a saved layout whose window won't load: the modern window comes up instead, and the setting goes back to it
     broken = os.path.join(base, 'Broken.qml')
     open(broken, 'w').write('import QtQuick\nWindow { nothing here }\n')
-    json.dump({'keys': os.path.join(base, 'keys'), 'layout': 'simple'}, open(settings, 'w'))
+    json.dump({'keys': os.path.join(base, 'keys'), 'layout': 'simple', 'language': 'en'}, open(settings, 'w'))
     real_window_qml = gui.window_qml
     gui.window_qml = lambda layout: QUrl.fromLocalFile(broken) if layout == 'simple' else real_window_qml(layout)
     qt, engine, state = gui.create(['test'])
@@ -68,6 +68,28 @@ try:
         return len(pills)
 
     settle('loading')
+    for parts in ('full', 'binary', 'shaders', 'both'):
+        state.setOutputFormat('homebrew')
+        state.setHomebrewParts(parts)
+        settle('Homebrew ' + parts)
+        assert state.outputFormat == 'homebrew' and state.homebrewParts == parts
+        saved = json.load(open(settings))
+        assert saved['output_format'] == 'homebrew' and saved['homebrew_parts'] == parts
+    for parts in ('binary','both'):
+        state.setOutputFormat('wup-update')
+        state.setWupUpdateParts(parts)
+        settle('WUP update '+parts)
+        assert state.outputFormat == 'wup-update' and state.wupUpdateParts == parts
+        saved = json.load(open(settings))
+        assert saved['output_format'] == 'wup-update' and saved['wup_update_parts'] == parts
+    with mock.patch.object(gui.QFileDialog, 'getOpenFileName', return_value=(os.path.join(base,'original.base.json'),'')):
+        state.chooseWupBase()
+    assert state.hasWupBase and state.wupBaseText.endswith('original.base.json')
+    assert json.load(open(settings))['wup_base_manifest'].endswith('original.base.json')
+    state.clearWupBase()
+    assert not state.hasWupBase and 'wup_base_manifest' not in json.load(open(settings))
+    state.setOutputFormat('wup')
+    settle('returning to WUP')
     # Selected save folders must remain readable, including names with no spaces.
     save_name = '20520623-074459_Animal_Crossing_New_Leaf_Checkpoint_backup_for_import'
     state.set(saveText=save_name, hasSave=True)
@@ -93,13 +115,18 @@ try:
     state.set(hasGame=True, gameName='A game', badge='Untested', icon=icon, hasArt=True, artUrl=QUrl.fromLocalFile(art).toString(),
               library=[dict(path='C:/a.3ds', name='One', icon=icon, cover='', current=True), dict(path='C:/b.3ds', name='Two', icon=icon, cover='', current=False)],
               cards=[dict(path='E:\\', label='E:\\    set up for a Wii U'), dict(path='F:\\', label='F:\\    removable drive')])
-    for page in ('games', 'help', 'build'):
+    for page in ('games', 'game', 'builds', 'compat', 'settings', 'help'):
         win.setProperty('page', page)
         settle(f'page {page}')
-        assert named_pills(f'page {page}')
-    win.setProperty('page', 'games')
-    games_page = next(p for p in items(QQuickWindow.contentItem(win)) if p.property('viewMode') is not None)
-    games_page.setProperty('viewMode', 'compat')
+        assert named_pills(f'page {page}'), page
+    game_page = next(p for p in items(QQuickWindow.contentItem(win)) if p.property('tab') is not None)
+    win.setProperty('page', 'game')
+    for tab in ('extras', 'saves', 'look', 'dest', 'adv'):
+        game_page.setProperty('tab', tab)
+        settle(f'game tab {tab}')
+        assert named_pills(f'game tab {tab}')
+    win.setProperty('page', 'compat')
+    games_page = win.findChild(QObject, 'compatPage')
     settle('compat list view')
     assert named_pills('compat list view')
     catalog = {g['program_id']: g for g in state.compatList}
@@ -118,8 +145,8 @@ try:
         assert (persona['name'] in texts) == (f != 'wiiu')
         assert ('Wii U · ' + usa['wiiu_note'] in texts) == (f != 'cemu')
         assert ('Cemu · ' + usa['cemu_note'] in texts) == (f != 'wiiu')
-    games_page.setProperty('viewMode', 'library')
-    settle('library view restored')
+    games_page.setProperty('platformFilter', 'all')
+    settle('every platform again')
     for result, badge in ((miku, 'Plays on Wii U'), (persona, 'Plays in Cemu')):
         state.game = SimpleNamespace(title_id=int(result['program_id'], 16))
         assert gui.pipeline.profile_for(state.game) is None
@@ -128,19 +155,17 @@ try:
     state.game = None
     win.setProperty('openFaq', 0)
     settle('an open answer')
-    menu = win.findChild(QObject, 'cardMenu')
-    menu.setProperty('visible', True)
-    settle('the card menu')
-    assert not win.findChild(QObject, 'pages').property('enabled'), 'Tab reaches the pages behind the card menu'
-    menu.setProperty('visible', False)
     state.set(hasGame=True, hasArt=True, artOwn=True, hasIconArt=True, hasBezel=True, hasPadArt=True, hasGameSound=True, artText='A picture.png', iconText='An icon.png',
-              bezelText='A bezel.png', padArtText='A GamePad picture.png', gameSoundText=gui.CUSTOM)  # every line of the art menu
-    menu = win.findChild(QObject, 'artMenu')
-    art_pill = next(p for p in items(QQuickWindow.contentItem(win)) if p.objectName() == 'pill' and p.property('accessibleName') == 'Art and icon')
-    QMetaObject.invokeMethod(menu, 'openAt', Q_ARG('QVariant', art_pill))  # as the pill does: under it, its first line focused
-    settle('the art menu')
-    assert menu.property('visible') and not win.findChild(QObject, 'pages').property('enabled'), 'Tab reaches the pages behind the art menu'
-    menu.setProperty('visible', False)
+              bezelText='A bezel.png', padArtText='A GamePad picture.png', gameSoundText=gui.CUSTOM)  # every line of Look and sound
+    win.setProperty('page', 'game')
+    game_page.setProperty('tab', 'look')
+    settle('every picture and sound chosen')
+    assert named_pills('look and sound, all chosen')
+    labels = [p.property('accessibleName') for p in items(QQuickWindow.contentItem(win)) if p.objectName() == 'pill' and p.isVisible()]
+    for wanted in ('Restore the default art', 'Remove the bezel', "Remove the game's sound", 'Remove the GamePad picture', 'Remove the icon picture',
+                   'Remove the art and icon'):
+        assert wanted in labels, f'{wanted!r} is missing once there is something to remove'
+    game_page.setProperty('tab', 'extras')
     state.set(hasGame=False, hasArt=False, artOwn=False, hasIconArt=False, hasBezel=False, hasPadArt=False, hasGameSound=False, artText=gui.NO_ART, iconText=gui.NO_ART,
               bezelText=gui.NO_BEZEL, padArtText=gui.NO_PAD_ART, gameSoundText=gui.NO_GAME_SOUND)
     stages = ['Reading', 'Recompiling', 'Packing']
@@ -148,13 +173,12 @@ try:
         state.set(view=view, stages=stages, stage=1, failed=view == 'failed', building=view == 'building', resultText='x', log='a\nb')
         win.setProperty('showLog', view == 'failed')
         settle(f'view {view}')
-    # Build with nowhere to put the game (#29): "Put it on" starts under the window's edge, and comes into view, whole, under the message
-    column = win.findChild(QObject, 'buildColumn')
+    # Build with nowhere to put the game (#29): the game page opens on its Destination tab, under the message
+    win.setProperty('page', 'games')
+    game_page.setProperty('tab', 'extras')
     state.setTarget('card')
     state.st['card'] = ''
     settle('no card chosen')
-    card = next(i for i in items(QQuickWindow.contentItem(win)) if i.property('text') == 'Put it on').parentItem()
-    assert card.mapToItem(column, 0, 0).y() >= column.property('height'), '"Put it on" is in view already: this check shows nothing'
     real_otp_ok, gui.otp_ok, state.game = gui.otp_ok, lambda path: True, object()
     try:
         state.build()
@@ -162,11 +186,9 @@ try:
     finally:
         gui.otp_ok, state.game = real_otp_ok, None
     assert state.dialog['title'] == 'Where should it go?', state.dialog
-    top = card.mapToItem(column, 0, 0).y()
-    assert 0 <= top and top + card.property('height') <= column.property('height'), f'"Put it on" is not all in view: {top}'
-    assert column.property('contentY') <= column.property('contentHeight') - column.property('height'), 'scrolled past the end'
+    assert win.property('page') == 'game' and game_page.property('tab') == 'dest', (win.property('page'), game_page.property('tab'))
+    assert not win.findChild(QObject, 'pages').property('enabled'), 'Tab reaches the pages behind the message'
     state.answer(True)
-    column.setProperty('contentY', 0)
     settle('the message closed')
     for yes in ('Yes', 'Sure'):  # two questions queued: the second starts on its own yes button too
         state.dialogs.append(dict(title='A question with a title long enough to wrap onto a second line', message='A message', yes=yes, no='No',
@@ -292,12 +314,13 @@ try:
     done('a check asked during the automatic one')
     assert calls['check'][-2:] == [True, False] and state.updateState == 'available', (calls['check'], state.updateState)
     assert state.updateTitle == 'Builder 9.9' and len(state.updateNotes) == 400
-    win.setProperty('page', 'build')
+    win.setProperty('page', 'games')
     settle('the offer')
     pill('Update')
-    win.setProperty('page', 'help')
-    settle('the offer on the Help page')
-    win.setProperty('page', 'build')
+    win.setProperty('page', 'settings')
+    settle('the offer on the Settings page')
+    state.set(hasGame=True)
+    win.setProperty('page', 'game')
 
     seen.clear()
     state.startUpdate()
@@ -347,6 +370,8 @@ try:
 
     held = threading.Event()
     up.current, up.hand_over = lambda own: 'new.exe', lambda exe, argv: held.wait(10)
+    state.set(hasGame=True)
+    win.setProperty('page', 'game')  # where Build It! is
     state.restartForUpdate()
     settle('restarting')
     assert state.updateState == 'restarting' and not pill('Build It!').property('enabled'), 'a build can start during the restart'
@@ -621,13 +646,13 @@ try:
     # Queue selection is a snapshot. Only a completed worker, including a failed launch, can advance it.
     kept_st = dict(state.st)
     kept_game, kept_update, kept_save = state.game, state.update, state.save_in
-    kept_flags = {key: state._s[key] for key in ('rootOk', 'target', 'gameName', 'gameLanguage', 'gameMenu', 'menuShortcut', 'building', 'view', 'updateState')}
+    kept_flags = {key: state._s[key] for key in ('rootOk', 'target', 'gameName', 'gameLanguage', 'gameMenu', 'menuStyle', 'menuShortcut', 'building', 'view', 'updateState')}
     card = os.path.join(base, 'test card')
     os.makedirs(card)
 
     def enqueue(name, target='folder', language='Console default'):
         state.game = SimpleNamespace(path=os.path.join(base, name + '.3ds'), name=name,
-                                     title_id=int.from_bytes(name.encode()[:8], 'little'), encrypted=lambda: False)
+                                     title_id=0x0004000000054500, encrypted=lambda: False)
         state.set(gameName=name, target=target)
         state.setGameLanguage(language)
         state.enqueueBuild()
@@ -650,7 +675,7 @@ try:
         state.set(rootOk=True, building=False, view='form', updateState='')
         with mock.patch.object(gui, 'otp_ok', return_value=True), mock.patch.object(state, 'find_system'), \
              mock.patch.object(gui.dumps, 'have_system_archives', return_value=True), \
-             mock.patch.object(gui.pipeline, 'profile_for', side_effect=lambda game: {'folder': game.name}), \
+             mock.patch.object(gui.pipeline, 'profile_for', side_effect=lambda game: {'folder': game.name, 'title_id': '000500003D000545'}), \
              mock.patch.dict(os.environ, THREEDII_BUILD='first work folder', BOOT9_PATH='first keys'), \
              mock.patch.object(gui.threading, 'Thread'), \
              mock.patch.object(gui.subprocess, 'Popen', side_effect=[worker, OSError('launch failed'), worker, worker]) as launch:
@@ -658,7 +683,9 @@ try:
             state.save_in = 'queued save folder'
             state.setMenuShortcut('L+R')
             assert json.load(open(settings))['menu_shortcut'] == 'L+R'
+            state.setMenuStyle('classic')
             enqueue('First', language='French')
+            state.setMenuStyle('new')
             assert json.load(open(settings))['game_languages'][f'{state.game.title_id:016x}'] == 'French'
             enqueue('First', language='German')
             assert state.queuePending == 1 and state.dialog['title'] == 'That output is already queued'
@@ -689,6 +716,7 @@ try:
             assert first_args[first_args.index('--save') + 1] == 'queued save folder'
             assert first_args[first_args.index('--language') + 1] == 'French'
             assert first_args[first_args.index('--menu-shortcut') + 1] == 'L+R'
+            assert first_args[first_args.index('--menu-style') + 1] == 'classic'
             assert first_env['THREEDII_BUILD'] == 'first work folder' and first_env['BOOT9_PATH'] == 'first keys'
             state.build()
             state.clearQueue()
@@ -711,13 +739,54 @@ try:
             assert queue_status() == ['Done', 'Failed', 'Cancelled', 'Queued']
             state.startQueue()
             assert launch.call_count == 4 and state.buildName == 'Fourth'
-            assert all(flag not in launch.call_args.args[0] for flag in ('--no-menu', '--menu-shortcut'))
+            assert all(flag not in launch.call_args.args[0] for flag in ('--no-menu', '--menu-shortcut', '--menu-style'))
             complete('@error build failed')
             settle('queue finished')
             assert not state.busy() and state.queuePending == 0 and state.queueItems[-1]['detail'] == 'build failed'
             assert state.gameName == 'Still editing'
             state.clearQueue()
             assert state.queueItems == []
+            # A queued partial Homebrew export must keep its original format
+            # and progress stages after the user changes the form back to WUP.
+            state.setOutputFormat('homebrew')
+            state.setHomebrewParts('both')
+            enqueue('Homebrew update')
+            job = state.jobs[0]
+            state.setOutputFormat('wup')
+            assert job.output_format == 'homebrew' and job.homebrew_parts == 'both'
+            assert '--otp' not in job.argv and job.argv[job.argv.index('--homebrew-parts') + 1] == 'both'
+            with mock.patch.object(gui.subprocess, 'Popen', return_value=worker):
+                state.startQueue()
+                assert state.stages == [name for name, _ in gui.pipeline.stages_for('homebrew', 'both') if name != 'Copying']
+                complete('@done homebrew update')
+            state.clearQueue()
+            # Update choices and CLI flags belong to the queued job, not the form.
+            state.setOutputFormat('wup-update')
+            state.st.pop('wup_base_manifest', None)
+            enqueue('Missing manifest')
+            assert not state.jobs and state.dialog['title'] == 'The installed base manifest is required'
+            state.answer(True)
+            manifest = os.path.join(base, 'matching.base.json')
+            with open(manifest, 'w', encoding='utf-8') as file:
+                file.write('{}')
+            for parts in ('binary', 'both'):
+                state.setOutputFormat('wup-update')
+                state.setWupUpdateParts(parts)
+                state.st['wup_base_manifest'] = manifest
+                enqueue('Native update')
+                job = state.jobs[0]
+                assert job.output.endswith(os.path.normcase('Native update_NativeWUP_Update'))
+                assert job.argv[job.argv.index('--output-format') + 1] == 'wup-update'
+                assert job.argv[job.argv.index('--wup-update-parts') + 1] == parts
+                assert job.argv[job.argv.index('--wup-base-manifest') + 1] == manifest
+                assert '--otp' in job.argv and '--homebrew-parts' not in job.argv
+                state.setOutputFormat('wup')
+                with mock.patch.object(gui.subprocess, 'Popen', return_value=worker):
+                    state.startQueue()
+                    assert state.stages == [name for name, _ in gui.pipeline.stages_for('wup-update', parts) if name != 'Copying']
+                    complete('@done native update')
+                assert 'same device' in state.resultText and 'delete that first' not in state.resultText
+                state.clearQueue()
     finally:
         state.timer.stop()
         state.st, state.game, state.update, state.save_in = kept_st, kept_game, kept_update, kept_save
@@ -786,6 +855,19 @@ try:
     simple = engine.rootObjects()[-1]
     assert simple.objectName() == 'simple' and not simple.property('visible'), 'the simple window did not load, or showed itself'
     settle('the simple window')
+    state.setOutputFormat('homebrew')
+    for parts in ('full', 'binary', 'shaders', 'both'):
+        state.setHomebrewParts(parts)
+        settle('simple Homebrew ' + parts)
+    state.setOutputFormat('wup')
+    settle('simple WUP')
+    for parts in ('binary', 'both'):
+        state.setOutputFormat('wup-update')
+        state.setWupUpdateParts(parts)
+        settle('simple WUP update ' + parts)
+        assert state.wupUpdateParts == parts
+    state.setOutputFormat('wup')
+    settle('simple WUP after updates')
     check_shortcut_picker(simple)
     state.tell('A message', 'In the simple window.')
     settle('a message in the simple window')

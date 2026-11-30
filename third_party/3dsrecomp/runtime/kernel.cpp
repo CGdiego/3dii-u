@@ -6,6 +6,7 @@
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <malloc.h>
+namespace wiiu { bool av_timing_enabled(); }
 #else
 #include <dlfcn.h>
 #endif
@@ -22,6 +23,8 @@
 #include "service.h"
 #include "services/services.h"
 
+extern u64 rt_lookups, rt_lookup_misses;
+
 namespace kernel {
 
 std::mutex kmutex;
@@ -33,6 +36,38 @@ static u64 ready_counter = 1;
 static u32 next_thread_id = 1;
 static std::set<u32> tls_used;
 static u64 boot_ns;
+#ifdef __WIIU__
+static std::atomic<u32> diagnostics_level{1};
+static std::atomic<u32> diagnostics_thread{0};
+void set_diagnostics_thread(u32 thread) { diagnostics_thread.store(thread); }
+static bool detailed_diagnostics(Thread *t) {
+    const u32 selected = diagnostics_thread.load();
+    return diagnostics_level.load() >= 2 && (!selected || selected == t->id);
+}
+void set_diagnostics_level(u32 level) { diagnostics_level.store(std::min(level, 3u)); }
+struct SvcSample { u32 thread = 0, svc = 0, lr = 0, count = 0; const char *kind = "svc"; u64 total = 0, max = 0; };
+static SvcSample svc_samples[128];
+static u32 svc_samples_dropped;
+static void record_diagnostic(Thread *t, u32 svc, u32 lr, const char *kind, u64 elapsed) {
+    for (auto &s : svc_samples) {
+        if (s.count && (s.thread != t->id || s.svc != svc || s.lr != lr || strcmp(s.kind, kind))) continue;
+        s.thread = t->id; s.svc = svc; s.lr = lr; s.kind = kind;
+        ++s.count; s.total += elapsed; s.max = std::max(s.max, elapsed);
+        return;
+    }
+    ++svc_samples_dropped;
+}
+void diagnostics_report_locked() {
+    for (auto &s : svc_samples) if (s.count) {
+        LOG("[guest-svc] kind %s thread %u svc %02x lr %08x calls %u inclusive-us %llu max-us %llu\n",
+            s.kind, s.thread, s.svc, s.lr, s.count, (unsigned long long)(s.total / 1000), (unsigned long long)(s.max / 1000));
+        s = SvcSample{};
+    }
+    if (svc_samples_dropped) LOG("[guest-svc] sample table full: %u calls omitted\n", svc_samples_dropped);
+    svc_samples_dropped = 0;
+}
+void diagnostics_report() { Lock lk(kmutex); diagnostics_report_locked(); }
+#endif
 static std::shared_ptr<Process> self_process = std::make_shared<Process>();
 static std::shared_ptr<ResLimit> self_reslimit = std::make_shared<ResLimit>();
 u32 heap_size, linear_used;
@@ -139,8 +174,9 @@ u64 system_tick() {
 }
 
 // timeouts run on a host thread
+using TimeoutCallback = std::function<void()>;
 struct TimeoutQueue {
-    std::multimap<u64, std::function<void()>> q;
+    std::multimap<u64, TimeoutCallback> q;
     std::condition_variable cv;
     std::thread th;
 };
@@ -184,7 +220,8 @@ void set_clock_speed(u32 pct) {
     tq_wake();  // pending timeouts now fall due at another real time
 }
 
-void add_timeout(u64 deadline, std::function<void()> fn) {
+void add_timeout(u64 deadline, std::function<void()> fn
+) {
     tq.q.emplace(deadline, std::move(fn));
     tq_wake();
 }
@@ -244,6 +281,14 @@ static void switch_from(Thread *cur, Lock &lk) {
 
 void resume_thread(Thread *t) {
     if (t->status == TStatus::Dead || t->status == TStatus::Ready || t->status == TStatus::Running) return;
+#ifdef __WIIU__
+    if ((t->id == 1 || detailed_diagnostics(t)) && wiiu::av_timing_enabled()) {
+        t->diag_ready_at = real_ns();
+        const Thread *waker = current_thread();
+        t->diag_waker = waker ? waker->id : 0;
+        t->diag_waker_lr = waker ? waker->cpu.r[14] : 0;
+    }
+#endif
     for (auto &o : t->wait_objs) o->remove_waiter(t);
     t->wait_objs.clear();
     t->wait_gen++;
@@ -298,7 +343,52 @@ void reschedule(Lock &lk) {
 
 void block_current(Lock &lk) {
     Thread *cur = current_thread();
+#ifdef __WIIU__
+    const bool timed = (cur->id == 1 || detailed_diagnostics(cur)) && wiiu::av_timing_enabled();
+    const u64 began = timed ? real_ns() : 0;
+    const u32 caller = cur->cpu.r[14];
+    const int svc = cur->in_svc;
+    char object[48] = "sleep";
+    if (timed) { cur->diag_ready_at = 0; cur->diag_waker = cur->diag_waker_lr = 0; }
+    if (timed && cur->status == TStatus::WaitArb)
+        snprintf(object, sizeof object, "arb@%08x", cur->arb_addr);
+    if (timed && !cur->wait_objs.empty())
+        snprintf(object, sizeof object, "%s", cur->wait_objs.front()->name.c_str());
+#endif
     switch_from(cur, lk);
+#ifdef __WIIU__
+    if (timed) {
+        struct Sample { u32 thread = 0, caller = 0, count = 0, waker = 0, waker_lr = 0; int svc = 0; u64 ns = 0, max_ns = 0, ready_ns = 0; char object[48] = {}; };
+        static Sample samples[128];
+        static u32 dropped;
+        static u64 report_at = began;
+        const u64 now = real_ns(), elapsed = now - began;
+        bool recorded = false;
+        for (auto &s : samples) {
+            if (s.count && (s.thread != cur->id || s.caller != caller || s.svc != svc || strcmp(s.object, object) || s.waker != cur->diag_waker || s.waker_lr != cur->diag_waker_lr)) continue;
+            s.thread = cur->id; s.caller = caller; s.svc = svc;
+            s.waker = cur->diag_waker; s.waker_lr = cur->diag_waker_lr;
+            if (cur->diag_ready_at >= began && cur->diag_ready_at <= now) s.ready_ns += now - cur->diag_ready_at;
+            snprintf(s.object, sizeof s.object, "%s", object);
+            ++s.count; s.ns += elapsed; s.max_ns = std::max(s.max_ns, elapsed);
+            recorded = true;
+            break;
+        }
+        if (!recorded) ++dropped;
+        if (now - report_at >= 2000000000ULL) {
+            for (auto &s : samples) if (s.count) {
+                LOG("[guest-wait] thread %u lr %08x svc %02x object %s: %u waits total %llu us max %llu us ready-delay %llu us waker %u lr %08x in %llu ms\n",
+                    s.thread, s.caller, s.svc, s.object, s.count, (unsigned long long)(s.ns / 1000),
+                    (unsigned long long)(s.max_ns / 1000), (unsigned long long)(s.ready_ns / 1000),
+                    s.waker, s.waker_lr, (unsigned long long)((now - report_at) / 1000000));
+                s = Sample{};
+            }
+            if (dropped) LOG("[guest-wait] sample table full: %u waits omitted\n", dropped);
+            dropped = 0;
+            report_at = now;
+        }
+    }
+#endif
 }
 
 static void yield_current(Lock &lk) {
@@ -313,7 +403,7 @@ void sleep_current(u64 ns, Lock &lk) {
     u64 gen = t->wait_gen;
     add_timeout(now_ns() + ns, [t, gen] {
         if (t->wait_gen == gen && t->status == TStatus::WaitSleep) resume_thread(t);
-    });
+    } STATE_TIMEOUT(TimeoutKind::Sleep, t->shared_from_this(), nullptr, gen));
     block_current(lk);
 }
 
@@ -321,6 +411,10 @@ void sleep_current(u64 ns, Lock &lk) {
 // long as the storage took, which on a console is most of a transition between scenes, and the sound stuttered through each one (2026-11-10).
 void run_blocked(Lock &lk, const std::function<void()> &work) {
     Thread *cur = current_thread();
+#ifdef __WIIU__
+    const bool timed = detailed_diagnostics(cur);
+    const u32 caller = cur->cpu.r[14], svc = (u32)cur->in_svc;
+#endif
     cur->status = TStatus::WaitSleep;  // with no timeout set: nothing resumes it but the end of this
     cur->wait_gen++;
     flush_deferred();
@@ -330,11 +424,23 @@ void run_blocked(Lock &lk, const std::function<void()> &work) {
         running->cv.notify_one();
     }
     lk.unlock();
+#ifdef __WIIU__
+    const u64 began = timed ? real_ns() : 0;
+#endif
     work();
+#ifdef __WIIU__
+    const u64 completed = timed ? real_ns() : 0;
+#endif
     lk.lock();
     make_ready(cur, true);
     schedule_async();  // takes the CPU if it's free, and asks a thread of lower priority for it otherwise
     cur->cv.wait(lk, [&] { return running == cur; });
+#ifdef __WIIU__
+    if (timed) {
+        record_diagnostic(cur, svc, caller, "native-work", completed - began);
+        record_diagnostic(cur, svc, caller, "native-resume", real_ns() - completed);
+    }
+#endif
 }
 
 // ---------------------------------------------------------------- wait objects
@@ -399,13 +505,14 @@ static void timer_schedule(std::shared_ptr<Timer> tm, s64 delay) {
         if (tm->generation != gen) return;
         tm->fire();
         if (tm->interval > 0) timer_schedule(tm, tm->interval);
-    });
+    } STATE_TIMEOUT(TimeoutKind::Timer, tm, nullptr, gen));
 }
 
 void Timer::fire() {
     signaled = true;
     wakeup_waiters();
 }
+
 
 // ---------------------------------------------------------------- threads
 static u32 alloc_tls() {
@@ -451,21 +558,36 @@ struct GuestHost {
     alignas(16) u8 stack[2 << 20];
 };
 static char guest_names[64][12];
+// Keep one idle stack for short-lived guest threads without retaining peak thread memory.
+static std::atomic<GuestHost *> idle_guest_host{nullptr};
+static_assert(decltype(idle_guest_host)::is_always_lock_free);
+
+static void release_guest_host(OSThread *thread, void *) {
+    auto *host = reinterpret_cast<GuestHost *>(thread);
+    GuestHost *empty = nullptr;
+    if (!idle_guest_host.compare_exchange_strong(empty, host, std::memory_order_release, std::memory_order_relaxed))
+        mem::host_free(host);
+}
 
 static int guest_entry(int, void *t) {
     thread_main(t);
     return 0;
 }
 
+static GuestHost *acquire_guest_host() {
+    if (auto *host = idle_guest_host.exchange(nullptr, std::memory_order_acquire)) return host;
+    return (GuestHost *)mem::host_alloc(16, sizeof(GuestHost));
+}
+
 static void start_guest_host(Thread *t) {
-    auto *host = (GuestHost *)mem::host_alloc(16, sizeof(GuestHost));
+    GuestHost *host = acquire_guest_host();
     if (!host) FATAL("no memory for a guest thread\n");
     if (!OSCreateThread(&host->os, guest_entry, 0, t, host->stack + sizeof host->stack, sizeof host->stack, 16, (OSThreadAttributes)(OS_THREAD_ATTRIB_AFFINITY_CPU1 | OS_THREAD_ATTRIB_DETACHED)))
         FATAL("cannot create a guest thread\n");
     char *name = guest_names[t->id % 64];
     snprintf(name, sizeof guest_names[0], "guest %u", t->id);
     OSSetThreadName(&host->os, name);
-    OSSetThreadDeallocator(&host->os, [](OSThread *th, void *) { mem::host_free(th); });
+    OSSetThreadDeallocator(&host->os, release_guest_host);
     OSSetThreadRunQuantum(&host->os, 1000);  // as wut's pthreads have
     OSResumeThread(&host->os);
 }
@@ -523,6 +645,7 @@ static void thread_exit_locked(Thread *t, Lock &lk) {
     lk.unlock();
     pthread_exit(nullptr);
 }
+
 
 // ---------------------------------------------------------------- memory bookkeeping
 struct Region {
@@ -636,6 +759,7 @@ static void wait_on(Thread *t, std::vector<std::shared_ptr<WaitObject>> objs, bo
                     CPU *c, bool out_index) {
     t->wait_objs = objs;
     t->wait_all = all;
+    t->wait_out_index = out_index;
     t->status = TStatus::WaitSync;
     t->wait_result = RES_TIMEOUT;
     t->wait_index = -1;
@@ -647,7 +771,7 @@ static void wait_on(Thread *t, std::vector<std::shared_ptr<WaitObject>> objs, bo
             t->wait_result = RES_TIMEOUT;
             t->wait_index = -1;
             resume_thread(t);
-        });
+        } STATE_TIMEOUT(TimeoutKind::WaitSync, t->shared_from_this(), nullptr, gen));
     }
     block_current(lk);
     c->r[0] = t->wait_result;
@@ -772,7 +896,7 @@ static u32 svc_arbitrate(CPU *c, Lock &lk) {
                 if (t->wait_gen != gen || t->status != TStatus::WaitArb) return;
                 t->wait_result = RES_TIMEOUT;
                 resume_thread(t);
-            });
+            } STATE_TIMEOUT(TimeoutKind::WaitArb, t->shared_from_this(), nullptr, gen));
         }
         block_current(lk);
         return t->wait_result == RES_TIMEOUT ? RES_TIMEOUT : RES_OK;
@@ -1026,7 +1150,7 @@ static void svc_locked(CPU *c, u32 imm, Lock &lk) {
                 u64 gen = t->wait_gen;
                 add_timeout(now_ns() + (u64)std::max<s64>(ns, 0), [t, gen] {
                     if (t->wait_gen == gen && t->status == TStatus::WaitSleep) resume_thread(t);
-                });
+                } STATE_TIMEOUT(TimeoutKind::Sleep, t->shared_from_this(), nullptr, gen));
                 block_current(lk);
             }
             break;
@@ -1205,9 +1329,11 @@ std::string kstats_report(u64 frames) {
         snprintf(b, sizeof b, "%s %s %.1f", i ? "," : " | requests:", r[i].second.c_str(), (double)r[i].first / frames);
         out += b;
     }
-    snprintf(b, sizeof b, " | indirect jumps %.1f, %.1f not in the cache", (double)rt_lookups / frames, (double)rt_lookup_misses / frames);
+    static u64 previous_lookups, previous_misses;
+    const u64 lookups = rt_lookups, misses = rt_lookup_misses;
+    snprintf(b, sizeof b, " | indirect jumps %.1f, %.1f not in the cache", (double)(lookups - previous_lookups) / frames, (double)(misses - previous_misses) / frames);
     out += b;
-    rt_lookups = rt_lookup_misses = 0;
+    previous_lookups = lookups; previous_misses = misses;
     const bool ipc = kstats.ipc;
     kstats = KStats{};
     kstats.ipc = ipc;
@@ -1217,9 +1343,17 @@ std::string kstats_report(u64 frames) {
 volatile u32 svcs;
 
 void svc_dispatch(CPU *c, u32 imm) {
+#ifdef __WIIU__
+    const bool timed = detailed_diagnostics(current_thread());
+    const u64 asked = timed ? real_ns() : 0;
+    const u32 caller = c->r[14];
+#endif
     while (lock_wanted.load(std::memory_order_relaxed)) std::this_thread::yield();  // lock_soon's caller first
     Lock lk(kmutex);
     Thread *const t = current_thread();
+#ifdef __WIIU__
+    const u64 entered = timed ? real_ns() : 0;
+#endif
     t->in_svc = (s32)imm;
     t->in_service = nullptr;
     kstats.svc[imm & 127]++;
@@ -1230,6 +1364,19 @@ void svc_dispatch(CPU *c, u32 imm) {
         LOG("[svc %u] %02x lr=%08x r0=%08x r1=%08x r2=%08x r3=%08x\n", current_thread()->id, imm, c->r[14], c->r[0],
             c->r[1], c->r[2], c->r[3]);
     svc_locked(c, imm, lk);
+#ifdef __WIIU__
+    if (timed) {
+        const u64 completed = real_ns();
+        record_diagnostic(t, imm, caller, "lock-acquire", entered - asked);
+        record_diagnostic(t, imm, caller, "svc", completed - entered);
+        static u64 report_at;
+        const u64 now = real_ns();
+        if (now - report_at >= 2000000000ULL) {
+            diagnostics_report_locked();
+            report_at = now;
+        }
+    }
+#endif
     t->in_svc = -1;
 }
 
@@ -1329,6 +1476,7 @@ void start(const BootInfo &bi) {
 }
 
 }  // namespace kernel
+
 
 extern "C" void rt_svc(CPU *c, u32 imm) { kernel::svc_dispatch(c, imm); }
 

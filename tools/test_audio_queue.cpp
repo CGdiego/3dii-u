@@ -94,9 +94,16 @@ void AXGetVoiceOffsets(AXVoice *voice, AXVoiceOffsets *offsets) {
     *offsets = voice->offsets;
 }
 void AXSetVoiceSrcType(AXVoice *, unsigned) {}
-void AXSetVoiceSrcRatio(AXVoice *, float ratio) { assert(ratio > 0.68f && ratio < 0.69f); }
+void AXSetVoiceSrcRatio(AXVoice *voice, float ratio) {
+    if (voice == click_voice) assert(ratio == 1.0f);
+    else assert(ratio > 0.68f && ratio < 0.69f);
+}
 unsigned AXGetInputSamplesPerSec() { return 48000; }
 void DCFlushRange(void *pointer, unsigned bytes) {
+    if (pointer == click_pcm) {
+        assert(bytes == sizeof click_pcm);
+        return;
+    }
     if (bytes == 8192 * 2) hal::full_flushes++;
     const auto address = (uintptr_t)pointer;
     for (const auto &[base, size] : hal::blocks)
@@ -107,10 +114,12 @@ void DCFlushRange(void *pointer, unsigned bytes) {
 // Only the AX/OS clock is simulated. This is the production frontend's extracted loop.
 using OSTime = long long;
 static bool quitting, gpu_pause, audio_parked;
+static std::atomic<bool> av_timing{false};
 static OSTime OSNanosecondsToTicks(OSTime value) { return value; }
 static OSTime OSMillisecondsToTicks(OSTime value) { return value * 1000000; }
 static OSTime OSSecondsToTicks(OSTime value) { return value * 1000000000; }
 static OSTime OSTicksToMilliseconds(OSTime value) { return value / 1000000; }
+static OSTime OSTicksToMicroseconds(OSTime value) { return value / 1000; }
 static OSTime OSGetSystemTime() { return hal::now; }
 static void OSSleepTicks(OSTime ticks) {
     assert(ticks > 0);
@@ -241,6 +250,20 @@ int main(int argc, char **argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 #endif
     if (argc == 4 && !strcmp(argv[1], "--startup")) return startup_probe(argv[2], atoi(argv[3]));
+    audio::init();
+    audio::set_volume(0);
+    audio::menu_click();
+    assert(hal::voices == 2);
+    audio::set_volume(1);
+    audio::menu_click();
+    assert(hal::voices == 3 && click_voice->playing);
+    assert(click_voice->offsets.loopingEnabled == AX_VOICE_LOOP_DISABLED);
+    audio::pause(true);
+    assert(!click_voice->playing);
+    audio::menu_click();
+    assert(hal::voices == 3 && click_voice->playing);
+    audio::shutdown();
+    assert(!click_voice && hal::voices == 0);
     for (int ppm : {-5000, 0, 5000}) long_clock(ppm);
     audio::hle::Sample samples[160]{};
     for (int cycle = 0; cycle < 256; cycle++) {

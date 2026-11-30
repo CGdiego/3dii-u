@@ -227,6 +227,12 @@ def main():
         calls.clear()
         with mock.patch.object(c, 'run', side_effect=runner), mock.patch.object(c, 'STRICT', True):
             faults, notes = c.judge(t, 200, [], measured=True)
+        assert faults == ['gameplay coverage requires an explicit route'] and not calls, faults
+        with mock.patch.object(c, 'run', side_effect=runner), mock.patch.object(c, 'STRICT', True), \
+             mock.patch.dict(c.ROUTES, {t.name: ['WAIT 600']}), \
+             mock.patch.dict(c.ROUTE_GAMEPLAY_MODULES, {t.name: 'mod_test_board'}):
+            faults, notes = c.judge(t, 200, [], measured=True)
+        assert any('gameplay coverage never reached mod_test_board' in fault for fault in faults), faults
         assert any('unverified rendering' in fault for fault in faults), faults
         assert any('lacks complete execution counters' in fault for fault in faults), faults
     test_judge_quit_routes()

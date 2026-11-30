@@ -15,6 +15,11 @@
 using Handle = u32;
 
 namespace kernel {
+#ifdef __WIIU__
+void set_diagnostics_level(u32 level);
+void set_diagnostics_thread(u32 thread);
+void diagnostics_report();
+#endif
 std::string save_root();  // <save base>/<title id>: saves, log.txt
 u32 alloc_linear(u32 size);  // (lock held) linear heap memory for HLE objects the GPU may read (0 if none)
 
@@ -114,6 +119,10 @@ struct Thread : WaitObject {
     std::thread host;
     unsigned mach = 0;  // host thread's Mach port (thread dumps sample its stack for the guest call chain)
     u64 ready_seq = 0;
+#ifdef __WIIU__
+    u64 diag_ready_at = 0;
+    u32 diag_waker = 0, diag_waker_lr = 0;
+#endif
     // waiting
     std::vector<std::shared_ptr<WaitObject>> wait_objs;
     bool wait_all = false;
@@ -189,7 +198,8 @@ u64 now_ns();   // the guest clock: real time scaled by the game speed
 u64 real_ns();
 void set_clock_speed(u32 percent);
 u64 system_tick();
-void add_timeout(u64 deadline_ns, std::function<void()> fn);  // (lock held) run fn (lock held) at deadline
+void add_timeout(u64 deadline_ns, std::function<void()> fn);
+#define STATE_TIMEOUT(...)
 void timers_poke();  // have the timer thread look at its queue now
 
 std::shared_ptr<Event> make_event(ResetType rt, const char *name);
@@ -208,8 +218,8 @@ std::string kstats_report(u64 frames);
 void *guest_host_thread(u32 i);  // (Wii U, for hang reports) the OSThread behind slot i of 64, or null
 void dump_memory(const char *prefix);  // RECOMP_MEMDUMP
 bool guest_readable(u32 addr, u32 size);
-bool guest_readable_locked(u32 addr, u32 size);  // same check, with the kernel lock already held by an HLE service
-bool guest_writable(u32 addr, u32 size);  // (lock held) entire range is mapped writable, without address overflow
+bool guest_readable_locked(u32 addr, u32 size);  // same check with the HLE kernel lock already held
+bool guest_writable(u32 addr, u32 size);  // entire range must be mapped writable, without overflow
 bool guest_busy();  // a guest thread is running (not all waiting)  // mapped and readable (host-side reads of game state)
 
 struct BootInfo {

@@ -11,12 +11,58 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools/win'))
 import build3ds
 sys.path.insert(0, str(ROOT / 'third_party/3dsrecomp'))
 from tools.recomp import gen, image
+
+
+def check_trial_dll(work):
+    code = bytearray(0x44)
+    struct.pack_into('<5I', code, 0, 0xE1A0800E, 0xEB000005, 0xEB000008, 0xE1A0E008, 0xEA00000A)
+    struct.pack_into('<I', code, 0x30, 0xE2800007)
+    (work / 'code.bin').write_bytes(code)
+    (work / 'info.json').write_text(json.dumps({
+        'text': {'addr': 0x100000, 'size': len(code)},
+        'rodata': {'addr': 0x101000, 'size': 0}, 'data': {'addr': 0x102000, 'size': 0}}))
+    (work / 'funcs.txt').write_text('100020\n100034\n100040\n')
+    (work / 'guest.h').write_text('#include "cpu.h"\n')
+    gen.lazy(SimpleNamespace(gamedir=work, outdir=work, lazy='100000', lazy_out=work / 'trial.c'))
+    # The executable exports no guest functions, as in a title exceeding the PE export limit.
+    (work / 'host.c').write_text(r'''
+#include <windows.h>
+#include <assert.h>
+#include "cpu.h"
+__declspec(dllexport) void rt_dispatch(CPU *c, u32 entry) {
+    assert(entry == 0);
+    switch (c->pc) {
+    case 0x100020: c->r[0] += 3; break;
+    case 0x100034: c->r[0] += 11; break;
+    case 0x100040: c->r[0] += 17; break;
+    default: assert(0);
+    }
+    c->pc = c->r[14];
+}
+int main(void) {
+    HMODULE dll = LoadLibraryA("trial.dll");
+    assert(dll);
+    const GuestEntry *entries = (const GuestEntry *)GetProcAddress(dll, "guest_lazy_entries");
+    assert(entries && entries[0].addr == 0x100000);
+    CPU c = {0};
+    c.r[14] = 0x100080;
+    entries[0].fn(&c, entries[0].entry);
+    assert(c.pc == 0x100080 && c.r[0] == 38 && c.r[8] == 0x100080);
+    FreeLibrary(dll);
+}
+''')
+    flags = build3ds.host_game_flags(str(work)) + ['-fuse-ld=lld']
+    subprocess.run(flags + ['host.c', '-Wl,--out-implib,host.dll.a', '-o', 'host.exe'], cwd=work, check=True)
+    subprocess.run(flags + ['-shared', 'trial.c', 'host.dll.a', '-o', 'trial.dll'], cwd=work, check=True)
+    subprocess.run([str(work / 'host.exe')], cwd=work, check=True)
+    print('transition contract: trial DLL links and calls through the dispatcher', flush=True)
 
 
 def main():
@@ -63,6 +109,7 @@ def main():
                 subprocess.run(flags, check=True)
                 subprocess.run([str(exe)], cwd=out, check=True)
                 print(f'transition contract: {out.name} ok', flush=True)
+        check_trial_dll(work)
 
 
 if __name__ == '__main__':

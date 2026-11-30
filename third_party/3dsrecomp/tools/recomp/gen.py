@@ -17,6 +17,7 @@ from . import thumb
 from .ins import B, CALL, ICALL, JMP, SVC, UDF, OP, COND_C
 from . import flags
 from . import rtti
+from .bulk_copy import matches_copy32, copy32_fastpath
 
 
 def fname(key):
@@ -58,9 +59,26 @@ class Analyzer:
                 if w is None:
                     return None
                 i = arm.decode(addr, w, self.ctx)
+                # Mono's interface thunk pops a method address it wrote to the stack.
+                if i.ret and addr - 0x34 in self.img.cro_imt_entries:
+                    i.ret = False
+                if addr in self.img.cro_finally_returns:
+                    i.ret = True
                 self.fixup_arm(i)
             self.cache[k] = i
         return i
+
+    def saves_exception_context(self, i):
+        # The saved registers are read through the stack pointer passed to the unwinder.
+        return not i.thumb and i.word == 0xe92d5ff0 and tuple(
+            self.img.read32(i.addr + off) for off in (4, 8, 12)
+        ) == (0xe28d2028, 0xe1a0100e, 0xe1a0300d)
+
+    def calls_with_register_snapshot(self, i):
+        # The trampoline hands the register snapshot to the runtime as well as saving it.
+        return i.kind == ICALL and not i.thumb and i.word == 0xe12fff31 and tuple(
+            self.img.read32(i.addr + off) for off in (-12, -8, -4)
+        ) == (0xe92d5fff, 0xe59f1004, 0xe79f1001)
 
     def fixup_thumb(self, i, hw):
         # RVCT's Thumb switch through a helper: a `blx` to it with the case table right after the call. The helper jumps to the case,
@@ -198,6 +216,8 @@ class Analyzer:
         """Targets of a recognised switch (list of keys), or None."""
         if th:
             return self.thumb_table(i)
+        if cases := self.img.cro_switches.get(i.addr):
+            return cases
         w = i.word
         a = i.addr
         kind = None
@@ -402,15 +422,15 @@ class Analyzer:
             targets.append(t | 1)
         return targets
 
-    @staticmethod
-    def is_trap(i):
+    def is_trap(self, i):
         """The permanently undefined instruction compilers emit for __builtin_trap (GCC: `udf #0`, 0xE7F000F0):
         a deliberate stop inside real code, not a sign that the bytes are data."""
         if i.thumb:
             return (i.word & 0xFF00) in (0xDE00, 0xBE00)  # udf, bkpt
         # bkpt, with any condition: armcc's assert checks end in one (Luigi's Mansion: Dark Moon, `cmp r0, r3; bkpthi`),
         # so a function holding it is still code
-        return (i.word & 0xFFF000F0) == 0xE7F000F0 or (i.word & 0x0FF000F0) == 0x01200070
+        return ((i.word & 0xFFF000F0) == 0xE7F000F0 or (i.word & 0x0FF000F0) == 0x01200070
+                or i.addr - 0x38 in self.img.cro_imt_entries)
 
     def writes(self, a, r):
         """Does the ARM instruction at a (possibly) write register r?"""
@@ -773,7 +793,9 @@ class Emitter:
         self.flag_reading_entries = set()
         self.custom_in = {}   # functions outside the calling convention: registers they take from their caller (mask_regs, mask_vregs)
         self.custom_out = {}  # ... and registers they hand back
+        self.arm_forwarders = {}
         self.override = {}
+        self.lazy_externals = frozenset()  # host trial functions resolved through the running program's dispatch table
         # Wii U mode: trusts the ARM calling convention around calls and drops resume points, which shrinks and speeds up code.
         self.abi = False
         # Address ranges of hand-written code that keeps values in any register across its own calls (Mobiclip's video decoder). In Wii U
@@ -781,9 +803,29 @@ class Emitter:
         # return site, so one decoder doesn't cost the whole game the fast code.
         self.safe_ranges = []
         self.cur_abi = False
+        self.bulk_copy = True
 
     def is_safe(self, addr):
         return any(lo <= (addr & ~1) < hi for lo, hi in self.safe_ranges)
+
+    def has_indirect_arm_target(self, addr):
+        if addr not in self.arm_forwarders:
+            self.arm_forwarders[addr] = self._has_indirect_arm_target(addr)
+        return self.arm_forwarders[addr]
+
+    def _has_indirect_arm_target(self, addr):
+        if addr & 3:
+            return False
+        word = self.an.img.read32
+        first = word(addr)
+        if first == 0xE59FC000:
+            return word(addr + 4) == 0xE79FF00C
+        if first != 0xE59FC008:
+            return False
+        argument = word(addr + 4)
+        return (argument is not None and argument & 0xFFFF0FFF == 0xE79F000C
+                and ((argument >> 12) & 15) < 13
+                and word(addr + 8) == 0xE59FC004 and word(addr + 12) == 0xE79FF00C)
 
     # Safe-mode code reads every register back from c->r after a call, and fast code leaves c->r stale for the ones the calling convention
     # has it preserve (r4-r11 and sp: it keeps them in C locals). So where safe-mode code hands over to fast code, by a call or a tail jump,
@@ -851,6 +893,7 @@ class Emitter:
     def _emit_function(self, key, insts, addrs, th, start, out_mask, fused):
         abi = self.cur_abi
         an = self.an
+        bulk_copy = self.bulk_copy and not abi and not th and matches_copy32(getattr(an, 'img', None), start, addrs)
         if self.flag_opt:
             lo = flags.liveness(insts, th, start, an.funcs, key in self.flag_returning, self.flag_reading_entries)
             for a, i in insts.items():
@@ -989,6 +1032,10 @@ class Emitter:
                 out.append('  goto L_%x;' % prev_falls)
             if a in labels:
                 out.append('L_%x:' % a)
+            if bulk_copy and a == start + 0x0c:
+                writes_vf = 'vf =' in ' '.join(self.override.get(start + 0x1c, insts[start + 0x1c].code))
+                out.append(copy32_fastpath(start, writes_vf))
+                self.stats['bulk_copy32'] += 1
             out.append(self.emit_ins(i, key, insts))
             prev_falls = None
             if i.falls_through:
@@ -996,8 +1043,12 @@ class Emitter:
                 if nxt in insts:
                     prev_falls = nxt
                 else:
-                    # a tail call into the following function
-                    if self.leaves_safe() and not self.is_safe(nxt):
+                    if (nxt | th) not in self.an.funcs:
+                        # The analyzer already followed every decodable successor.
+                        out.append('  SO(); c->pc = 0x%xu; rt_undefined(c, c->pc, 0); return;' % (nxt | th))
+                    elif (nxt | th) in self.lazy_externals:
+                        out.append('  SO(); c->pc = 0x%xu; __attribute__((musttail)) return rt_dispatch(c, 0);' % (nxt | th))
+                    elif self.leaves_safe() and not self.is_safe(nxt):
                         out.append('  { SO(); %s %s(c, 0); %s return; }' % (self.KEEP, fname(nxt | th), self.BACK))
                     else:
                         out.append('  SO(); __attribute__((musttail)) return %s(c, 0);' % fname(nxt | th))
@@ -1018,7 +1069,9 @@ class Emitter:
             pass
         elif i.kind == B:
             t = i.target
-            if (t | th) in an.funcs and t != (key & ~1) and self.leaves_safe() and not self.is_safe(t):
+            if (t | th) in self.lazy_externals and t != (key & ~1):
+                body.append('SO(); c->pc = 0x%xu; __attribute__((musttail)) return rt_dispatch(c, 0);' % (t | th))
+            elif (t | th) in an.funcs and t != (key & ~1) and self.leaves_safe() and not self.is_safe(t):
                 body.append('{ SO(); %s %s(c, 0); %s return; }' % (self.KEEP, fname(t | th), self.BACK))
             elif (t | th) in an.funcs and t != (key & ~1):
                 body.append('SO(); __attribute__((musttail)) return %s(c, 0);' % fname(t | th))
@@ -1032,9 +1085,8 @@ class Emitter:
                 self.stats['loop_checks'] += 1
             else:
                 body.append('goto L_%x;' % t)
-        elif i.kind == CALL and i.target not in an.funcs:
-            # a call to something discovery rejected (outside the code, or code reached only from data that
-            # was decoded as instructions): go through the dispatcher, which reports it if it is ever reached
+        elif i.kind == CALL and (i.target not in an.funcs or i.target in self.lazy_externals):
+            # The dispatcher resolves calls across the host trial's DLL boundary and reports missed code.
             body.append('SO(); c->pc = 0x%xu; rt_dispatch(c, 0); SI(); if (__builtin_expect(c->pc != 0x%xu, 0)) return;' % (
                 i.target, i.link | th))
         elif i.kind == CALL and self.cur_abi and self.is_safe(i.target):
@@ -1052,13 +1104,26 @@ class Emitter:
         elif i.kind == CALL:
             # A callee that reads flags on entry is split-off code, so it gets a full sync; so does one that returns flags.
             before = 'SO' if i.target in self.flag_reading_entries or i.target in self.flag_returning else 'SOC'
+            # An ARM linkage veneer can forward arguments in saved registers to a runtime-selected function.
+            if self.cur_abi and self.has_indirect_arm_target(i.target):
+                before = 'SO'
             after = 'SICF' if i.target in self.flag_returning else 'SIC'
             give, take = self.custom_sync(i.target)
             body.append('%s();%s %s(c, 0); %s();%s if (__builtin_expect(c->pc != 0x%xu, 0)) return;' % (
                 before, give, fname(i.target), after, take, i.link | th))
         elif i.kind == ICALL:
-            body.append('SOC(); c->pc = tpc; rt_dispatch(c, 0); SIC(); if (__builtin_expect(c->pc != 0x%xu, 0)) return;' % (
-                i.link | th))
+            # Inline call metadata can accompany arguments in saved registers.
+            before = 'SO' if i.has_inline_call_data or an.calls_with_register_snapshot(i) else 'SOC'
+            if self.cur_abi and self.safe_ranges:
+                # A safe callee can return through intermediate pieces outside the fast caller's table.
+                body.append('if (%s) { SO(); c->pc = tpc; rt_dispatch(c, 0); '
+                            'while (__builtin_expect(c->pc != 0x%xu, 0)) rt_dispatch(c, 0); SI(); } '
+                            'else { %s(); c->pc = tpc; rt_dispatch(c, 0); SIC(); '
+                            'if (__builtin_expect(c->pc != 0x%xu, 0)) return; }' % (
+                                self.in_safe_c('tpc'), i.link | th, before, i.link | th))
+            else:
+                body.append('%s(); c->pc = tpc; rt_dispatch(c, 0); SIC(); if (__builtin_expect(c->pc != 0x%xu, 0)) return;' % (
+                    before, i.link | th))
         elif i.kind == JMP:
             if i.jt:
                 cases = ' '.join('case 0x%xu: goto L_%x;' % (t, t & ~1) for t in sorted(set(i.jt)) if (t & 1) == th)
@@ -1191,6 +1256,11 @@ class Emitter:
             defined = {start: 0}
             work = [start]
             reads = wrote = saved = 0
+            tail_defs, call_defs = {}, {}
+
+            def tail(target, st):
+                tail_defs[target] = tail_defs.get(target, st) & st
+
             while work:
                 a = work.pop()
                 i = insts.get(a)
@@ -1199,19 +1269,34 @@ class Emitter:
                 st = defined[a]
                 rd, wr = rw(i)
                 if is_save(i):
+                    # A save does not define the register. A later read can still use its incoming value.
                     saved |= rd
-                    st |= rd
+                    if an.saves_exception_context(i):
+                        reads |= rd & ~st
                 else:
+                    if (i.has_inline_call_data or an.calls_with_register_snapshot(i)
+                            or (i.kind == CALL and self.has_indirect_arm_target(i.target))):
+                        rd |= reserved  # the runtime target can consume an incoming argument
                     reads |= rd & ~st
-                st |= wr
+                if i.kind == CALL and i.target in an.funcs:
+                    call_defs[i.target] = call_defs.get(i.target, st) & st
+                if i.cond == 14:
+                    st |= wr
                 wrote |= wr
                 succ = []
-                if i.kind == B and not ((i.target | th) in an.funcs and i.target != start):
-                    succ.append(i.target)
+                if i.kind == B:
+                    if (i.target | th) in an.funcs and i.target != start:
+                        tail(i.target | th, st)
+                    else:
+                        succ.append(i.target)
                 if i.kind == JMP and i.jt:
                     succ += [t & ~1 for t in i.jt if (t & 1) == th]
                 if i.falls_through:
-                    succ.append(a + i.size)
+                    nxt = a + i.size
+                    if nxt in insts:
+                        succ.append(nxt)
+                    else:
+                        tail(nxt | th, st)
                 for b in succ:
                     if b in insts:
                         old = defined.get(b)
@@ -1222,7 +1307,7 @@ class Emitter:
             if th:
                 reads &= low_thumb
                 wrote &= low_thumb
-            return reads, wrote, saved
+            return reads, wrote, saved, tail_defs, call_defs
 
         called = {}
         for k in keys:
@@ -1234,23 +1319,38 @@ class Emitter:
         eff_in = {k: v[0] & reserved for k, v in sums.items()}
         eff_out = {k: v[1] & ~v[2] & reserved for k, v in sums.items()}
         eff_wrote = {k: v[1] for k, v in sums.items()}
+        incoming_edges = defaultdict(list)
+        for caller, (_, _, _, tail_defs, call_defs) in sums.items():
+            for target, defined in call_defs.items():
+                incoming_edges[target].append((caller, defined))
+            for target in tails.get(caller, ()):
+                incoming_edges[target].append((caller, tail_defs.get(target, 0)))
+        work = [k for k, mask in eff_in.items() if mask]
+        while work:
+            target = work.pop()
+            for caller, defined in incoming_edges[target]:
+                add = eff_in[target] & ~(defined | eff_in[caller])
+                if add:
+                    eff_in[caller] |= add
+                    work.append(caller)
+
         changed = True
         while changed:
             changed = False
             for k, ts in tails.items():
                 if k not in sums:
                     continue
-                r, w, sv = sums[k]
+                sv = sums[k][2]
                 for t in ts:
                     if t not in sums:
                         continue
-                    ni = eff_in[k] | (eff_in[t] & ~w & ~sv)
                     no = eff_out[k] | (eff_out[t] & ~sv)
                     nw = eff_wrote[k] | eff_wrote[t]
-                    if ni != eff_in[k] or no != eff_out[k] or nw != eff_wrote[k]:
-                        eff_in[k], eff_out[k], eff_wrote[k] = ni, no, nw
+                    if no != eff_out[k] or nw != eff_wrote[k]:
+                        eff_out[k], eff_wrote[k] = no, nw
                         changed = True
-        cin = {k: eff_in[k] for k in called if eff_in[k]}
+        # Indirect and split entries also need their incoming reads when initializing locals.
+        cin = {k: mask for k, mask in eff_in.items() if mask}
         cout = {k: eff_out[k] for k in called if eff_out[k]}
         # results in scratch registers: the caller reads one right after the call, and the callee writes it
         for k in keys:
@@ -1286,33 +1386,38 @@ class Emitter:
         distance after the call or the entry, past the short window find_flag_returning looks at. RVCT's early-outs do this: cmp; bcs body;
         return, with the body testing the same flags several instructions past its push."""
         an = self.an
-        changed = True
-        while changed:
-            changed = False
-            for k in keys:
-                insts, _ = an.explore(k)
-                start = k & ~1
-                lo = flags.liveness(insts, k & 1, start, an.funcs, k in fr, fre)
-                for a, i in insts.items():
-                    if i.kind == CALL and lo[a] and i.target in an.funcs and i.target not in fr:
-                        fr.add(i.target)
-                        changed = True
-                first = insts.get(start)
-                if first is None or k in fre:
-                    continue
-                r, w = flags.rw(first)
-                if first.kind in (CALL, ICALL):
-                    live = set(flags.COND_READS[first.cond])
-                else:
-                    live = (lo[start] - (w if first.cond == 14 else set())) | r
-                if live:
-                    fre.add(k)
-                    changed = True
-            for f in list(fr):
-                for t in tails.get(f, ()):
-                    if t not in fr:
-                        fr.add(t)
-                        changed = True
+        tail_callers = defaultdict(set)
+        for caller, targets in tails.items():
+            for target in targets:
+                tail_callers[target].add(caller)
+        pending = set(keys)
+        # A return mark changes its own liveness; an entry mark changes its tail callers.
+        while pending:
+            k = pending.pop()
+            if k in fr:
+                for target in tails.get(k, ()):
+                    if target not in fr:
+                        fr.add(target)
+                        if target in an.funcs:
+                            pending.add(target)
+            insts, _ = an.explore(k)
+            start = k & ~1
+            lo = flags.liveness(insts, k & 1, start, an.funcs, k in fr, fre)
+            for a, i in insts.items():
+                if i.kind == CALL and lo[a] and i.target in an.funcs and i.target not in fr:
+                    fr.add(i.target)
+                    pending.add(i.target)
+            first = insts.get(start)
+            if first is None or k in fre:
+                continue
+            r, w = flags.rw(first)
+            if first.kind in (CALL, ICALL):
+                live = set(flags.COND_READS[first.cond])
+            else:
+                live = (lo[start] - (w if first.cond == 14 else set())) | r
+            if live:
+                fre.add(k)
+                pending.update(tail_callers.get(k, ()))
 
     def run(self, keys):
         if self.flag_opt:
@@ -1454,6 +1559,7 @@ def lazy(args):
                 queue.append(i.target)
     em = Emitter(an, args.outdir)
     em.flag_opt = False
+    em.lazy_externals = known - {root}
     srcs = [em.emit_function(k) for k in new]
     with open(args.lazy_out, 'w') as f:
         f.write('#include "guest.h"\n\n')

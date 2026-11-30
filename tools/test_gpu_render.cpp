@@ -30,6 +30,18 @@ constexpr Pixel texture_quadrants[] = {
     {0, 0, 255, 255}, {255, 255, 0, 255},
 };
 
+constexpr Pixel alpha_texture_quadrants[] = {
+    {0, 0, 0, 0}, {33, 66, 99, 120},
+    {255, 0, 0, 255}, {0, 0, 0, 255},
+};
+constexpr Pixel alpha_blend_quadrants[] = {
+    background, {24, 48, 72, 255},
+    {255, 0, 0, 255}, {0, 0, 0, 255},
+};
+constexpr Pixel stencil_noop_quadrants[] = {
+    background, {0, 0, 255, 255}, background, {0, 0, 255, 255},
+};
+
 void need(bool condition, const char *why) {
     if (!condition) FATAL("REPLAY FAIL: %s\n", why);
 }
@@ -122,9 +134,9 @@ void setup(Commands &c) {
     c.reg(R::ATTR_LOADER + 2, 48 << 16 | 3u << 28);
 }
 
-void quad(Commands &c, std::vector<u8> &vertices, float z, const std::array<float, 4> &color) {
+void quad(Commands &c, std::vector<u8> &vertices, float z, const std::array<float, 4> &color, float left = -0.75f) {
     const u32 first = (u32)vertices.size() / 48;
-    constexpr float xy[4][2] = {{-0.75f, -0.75f}, {0.75f, -0.75f}, {-0.75f, 0.75f}, {0.75f, 0.75f}};
+    const float xy[4][2] = {{left, -0.75f}, {0.75f, -0.75f}, {left, 0.75f}, {0.75f, 0.75f}};
     for (int k : {0, 1, 2, 2, 1, 3}) {
         for (float v : {xy[k][0], xy[k][1], z, 1.0f}) number(vertices, v);
         for (float v : color) number(vertices, v);
@@ -161,7 +173,7 @@ u64 checksum(const void *data, size_t size) {
 }
 
 bool output(const std::string &folder, const char *name, u32 input, u32 height, Pixel inside,
-            bool has_quad, bool textured, FILE *report) {
+            bool has_quad, const Pixel *quadrants, FILE *report) {
     gpu::display_transfer(input, OUT, W | height << 16, W | height << 16, 0);
 #ifdef __WIIU__
     gpu::gx2_cpu_will_read(OUT, W * height * 4);
@@ -185,7 +197,7 @@ bool output(const std::string &folder, const char *name, u32 input, u32 height, 
             Pixel expected = background;
             if (covered) {
                 // The upper half of PICA V addresses the first rows in texture memory.
-                expected = textured ? texture_quadrants[(p >= 120) + 2 * (y < 200)] : inside;
+                expected = quadrants ? quadrants[(p >= 120) + 2 * (y < 200)] : inside;
             }
             if (memcmp(&actual, &expected, 4)) {
                 if (wrong < 4) LOG("%s pixel(%u,%u): got %u,%u,%u,%u expected %u,%u,%u,%u\n", name, p, y,
@@ -216,8 +228,9 @@ int main(int argc, char **argv) {
     need(report != nullptr, "open result");
     fprintf(report, "{\"version\":1,\"frames\":[");
     bool okay = true;
-    for (int scene = 0; scene < 5; scene++) {
-        const char *name = std::array<const char *, 5>{"clear", "triangle", "depth", "texture", "blend"}[scene];
+    const std::array names{"clear", "triangle", "depth", "texture", "blend", "alpha_blend", "stencil_noop"};
+    for (u32 scene = 0; scene < names.size(); scene++) {
+        const char *name = names[scene];
         Commands c;
         std::vector<u8> vertices;
         setup(c);
@@ -232,31 +245,48 @@ int main(int argc, char **argv) {
             quad(c, vertices, -0.25f, {0, 1, 0, 1});
             quad(c, vertices, -0.5f, {0, 0, 1, 1});
             inside = {0, 255, 0, 255};
-        } else if (scene == 3) {
+        } else if (scene == 3 || scene == 5) {
+            if (scene == 5) {
+                c.reg(R::OM_MODE, 0x100);
+                c.reg(R::BLEND, 0x10760000);  // Source alpha and inverse source alpha for RGB, preserve destination alpha.
+            }
             c.reg(R::TEV0, 3 | 3 << 16);
             c.reg(R::TEX_CONFIG, 1);
             c.reg(R::TEX0 + 1, 8 | 8 << 16);
             c.reg(R::TEX0 + 2, 2 << 8 | 2 << 12);
             c.reg(R::TEX0 + 3, 0);
-            c.reg(R::TEX0 + 4, TEX / 8);
+            // Cemu 2.6 ignores the texture flag in GX2Invalidate. Each analytical scene uses its own source.
+            const u32 texture_addr = scene == 5 ? TEX + 0x1000 : TEX;
+            c.reg(R::TEX0 + 4, texture_addr / 8);
             c.reg(R::TEX0_TYPE, 0);
             std::array<u8, 256> texture;
             for (u32 i = 0; i < 64; i++) {
                 // The two high Morton bits select a 4x4 quadrant. PICA stores ABGR bytes.
-                const Pixel color = texture_quadrants[i / 16];
+                const Pixel color = (scene == 5 ? alpha_texture_quadrants : texture_quadrants)[i / 16];
                 texture[i * 4] = color.a;
                 texture[i * 4 + 1] = color.b;
                 texture[i * 4 + 2] = color.g;
                 texture[i * 4 + 3] = color.r;
             }
-            memcpy(mem::paddr_ptr(TEX), texture.data(), texture.size());
-            gpu::dma_written(TEX, (u32)texture.size());
-            write_file(folder + "/texture.bin", texture.data(), texture.size());
+            memcpy(mem::paddr_ptr(texture_addr), texture.data(), texture.size());
+            gpu::dma_written(texture_addr, (u32)texture.size());
+            write_file(folder + "/" + name + ".bin", texture.data(), texture.size());
             quad(c, vertices, -0.5f, {1, 1, 1, 1});
         } else if (scene == 4) {
             c.reg(R::OM_MODE, 0x100);
             quad(c, vertices, -0.5f, {0.25f, 0.125f, 0.0625f, 1});
             inside = {80, 64, 64, 255};
+        } else if (scene == 6) {
+            // A no-op stencil pass must preserve color while marking fragments for the next draw.
+            c.reg(R::LOGIC_OP, 6);
+            c.reg(R::DEPTH_WRITE, 3);
+            c.reg(R::STENCIL_TEST, 0xff5aff11);
+            c.reg(R::STENCIL_OP, 2 << 8);
+            quad(c, vertices, -0.5f, {0, 0, 0, 1});
+            c.reg(R::LOGIC_OP, 3);
+            c.reg(R::STENCIL_TEST, 0xff5a0021);
+            c.reg(R::STENCIL_OP, 0);
+            quad(c, vertices, -0.5f, {0, 0, 1, 1}, 0.0f);
         }
         need(!c.bytes.empty() && c.bytes.size() < 0x10000 && vertices.size() < 0x10000, "fixture bounds");
         memcpy(mem::paddr_ptr(CL), c.bytes.data(), c.bytes.size());
@@ -271,11 +301,13 @@ int main(int argc, char **argv) {
         gpu::gx2_finish_list();
 #endif
         if (scene) fprintf(report, ",");
-        okay &= output(folder, name, CB, H, inside, scene != 0, scene == 3, report);
+        const Pixel *quadrants = scene == 3 ? texture_quadrants : scene == 5 ? alpha_blend_quadrants :
+                                 scene == 6 ? stencil_noop_quadrants : nullptr;
+        okay &= output(folder, name, CB, H, inside, scene != 0, quadrants, report);
     }
     gpu::memory_fill(BOTTOM, BOTTOM + W * 320 * 4, 0x102030ff, 0x201);
     fprintf(report, ",");
-    okay &= output(folder, "bottom_clear", BOTTOM, 320, background, false, false, report);
+    okay &= output(folder, "bottom_clear", BOTTOM, 320, background, false, nullptr, report);
     fprintf(report, "],\"counters\":");
 #ifdef __WIIU__
     okay &= replay_target_counters(report);
@@ -284,7 +316,7 @@ int main(int argc, char **argv) {
 #endif
     fprintf(report, ",\"pass\":%s}\n", okay ? "true" : "false");
     need(fclose(report) == 0, "close result");
-    LOG("REPLAY COMPLETE: %s; six frames required\n", okay ? "PASS" : "FAIL");
+    LOG("REPLAY COMPLETE: %s; eight frames required\n", okay ? "PASS" : "FAIL");
 #ifdef __WIIU__
     replay_target_finish();
 #endif

@@ -313,6 +313,7 @@ void hid_update(u32 buttons, s16 cx, s16 cy, bool touch, u16 tx, u16 ty) {
 }
 
 struct Hid : Service {
+    SERVICE_CHECKPOINT(Hid)
     using Service::Service;
     void handle(IPC &ipc) override {
         switch (ipc.cmd()) {
@@ -371,5 +372,7 @@ void register_hid() {
     register_service(std::make_shared<Hid>("hid:USER"));
     register_service(std::make_shared<Hid>("hid:SPVR"));
 }
+
+
 
 }  // namespace kernel

@@ -1,0 +1,34 @@
+services:
+  relay:
+    image: azahar-room:2127.0.1
+    pull_policy: never
+    command:
+      - azahar-room
+      - --room-name
+      - 3Dii U
+      - --port
+      - "64000"
+      - --max_members
+      - "16"
+      - --preferred-app
+      - 3Dii U
+      - --ban-list-file
+      - /data/bans.txt
+    ports:
+      - "64000:64000/udp"
+    stdin_open: true
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - relay-data:/data
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+volumes:
+  relay-data:

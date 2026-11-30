@@ -60,12 +60,42 @@ ACNL_ARRIVAL = (['WAIT 420'] + A(80, 32)
 
 ACNL_ARRIVAL_HOLD = 'WAIT 1440'
 ACNL_LAST_STROKE = 'DRAG 200/100 120/160 40'
+ISLAND_TOUR_BOARD = (['WAIT 450', 'START 6', 'WAIT 360'] + A(15, 80)
+                     + T(34, 70) + T(266, 224, 150)
+                     + ['X 10', 'WAIT 300', 'A 8', 'WAIT 140', 'A 8', 'WAIT 320']
+                     + ['A 8', 'WAIT 150'] * 12 + ['A 8', 'WAIT 145'] * 32
+                     + ['WAIT 600'])
+STAR_RUSH_MINIGAME = (
+    ['WAIT 420', 'T@100/207 8', 'WAIT 240', 'A 8', 'WAIT 500', 'CUP 45', 'WAIT 180', 'WAIT 2827',
+     'A 10', 'WAIT 150', 'A 10', 'WAIT 240', 'CUP 50', 'WAIT 180', 'WAIT 995', 'A 8', 'WAIT 360',
+     'CUP 60', 'WAIT 90', 'WAIT 1402', 'CLEFT 110', 'WAIT 90', 'WAIT 1079', 'A 8', 'WAIT 190', 'A 8',
+     'WAIT 280', 'WAIT 1295']
+    + ['A 8', 'WAIT 75'] * 18
+    + ['CLEFT+A 38', 'CRIGHT+A 42', 'CUP+A 35', 'CDOWN+A 36'] * 9
+    + ['WAIT 600']
+)
+# Start from a town saved through the game's own save menu. Resetti's
+# unsaved-session dialogue blocks the field menu until it has been cleared.
+ACNL_FIELD_MENU_LAST_TAP = 'T@78/11 18'
+ACNL_FIELD_MENUS = (['WAIT 420'] + A(75, 30) + ['WAIT 300', 'CLEFT 70', 'WAIT 180',
+    'X 16', 'WAIT 480', 'B 10', 'WAIT 300', 'T@26/10 18', 'WAIT 480', 'B 10', 'WAIT 240',
+    ACNL_FIELD_MENU_LAST_TAP, 'WAIT 420'])
 ROUTE_CHECKPOINTS = {
+    'acnl_field_menus': (ACNL_FIELD_MENU_LAST_TAP, 320),
     'acnl_arrival': (ACNL_ARRIVAL_HOLD, 320),
     'acnl_design': (ACNL_LAST_STROKE, 320),
+    'island_tour_board': ('A 8', 290),
+    'star_rush_minigame': ('CUP+A 35', 280),
+}
+
+ROUTE_GAMEPLAY_MODULES = {
+    'island_tour_board': 'mod_bdl01',
+    'star_rush_minigame': 'mod_mgn405',
 }
 
 ROUTES = {
+    'island_tour_board': ISLAND_TOUR_BOARD,
+    'star_rush_minigame': STAR_RUSH_MINIGAME,
     'kirby_stage_1': KIRBY_STAGE_1,
     # The generic center touch selects Rename; file 1's Begin button is lower down.
     'zelda_albw': ['WAIT 600', 'A 6', 'WAIT 600', 'A 6', 'WAIT 300', 'T@160/60 10', 'WAIT 300', 'T@160/174 10', 'WAIT 600']
@@ -95,6 +125,7 @@ ROUTES = {
     # in World 1-1 the options menu opens (a route's KEY menu, as a click of the left stick) and stays up, on the TV and the GamePad
     'nsmb2_menu': NSMB2_INTO_1_1 + ['WAIT 300', 'KEY menu', 'WAIT 30000'],
     'acnl_arrival': ACNL_ARRIVAL + [ACNL_ARRIVAL_HOLD],
+    'acnl_field_menus': ACNL_FIELD_MENUS,
     # Animal Crossing from a kept town save: the title's Continue, the first player, into town, then the Touch Screen's menus
     'acnl_design': ['WAIT 900'] + A(100, 60) + ['WAIT 600', 'X 6', 'WAIT 300', 'T@78/11 10', 'WAIT 300', 'T@35/82 10', 'WAIT 300', 'T@50/182 10', 'WAIT 400', 'A 6', 'WAIT 400', 'T@35/82 10', 'WAIT 400', 'T@50/182 10', 'WAIT 600', 'DRAG 120/70 200/70 40', 'WAIT 120', 'DRAG 120/100 200/160 40', 'WAIT 120', ACNL_LAST_STROKE, 'WAIT 2400', 'WAIT 30000'],
     # standing where the level starts for the whole run: one place, drawn frame after frame, for timing a level against another

@@ -71,6 +71,9 @@ static std::map<std::string, std::string> snapshot(const fs::path &p) {
 static void reset_faults() { operation = fail_at = 0; allow = {}; }
 static const std::string id1 = "0000000000000863", id2 = "0000000000001234";
 static const std::string binary("\0\x1a\r\n\xff", 5);
+static const std::string secure_slot = "00001000";
+static const std::string saved_value("\x67\x0a\x23\x01\xef\xcd\xab\x89", 8);
+static const std::string current_value("\x45\x23\x01\xef\xcd\xab\x89\x67", 8);
 
 int main() {
     const std::string account = "/vol/save/80000001";
@@ -114,6 +117,8 @@ int main() {
         file(c.save / "savedata" / "nested" / "empty", "");
         file(c.save / "extdata" / id1 / "photo", "photo1" + binary);
         file(c.save / "extdata" / id2 / "file", "photo2");
+        file(c.save / secure_part / secure_slot, saved_value);
+        file(c.save / secure_part / "00001001", std::string(8, '\0'));
         file(c.save / "settings.ini", "must stay");
         return c;
     };
@@ -138,24 +143,31 @@ int main() {
         fs::remove_all(c.save / "extdata");
         file(c.save / "savedata" / "new-progress", "current save");
         file(c.save / "extdata" / id1 / "current", "current extra");
+        file(c.save / secure_part / secure_slot, current_value);
     };
     auto assert_current = [&](const Context &c) {
         assert(bytes(c.save / "savedata" / "new-progress") == "current save");
         assert(bytes(c.save / "extdata" / id1 / "current") == "current extra");
+        assert(bytes(c.save / secure_part / secure_slot) == current_value);
         assert(!fs::exists(c.save / "savedata" / "garden.dat"));
         assert(!fs::exists(c.save / "extdata" / id2));
     };
 
-    // Whole pair, including a previously absent ID and binary/empty files; unrelated state survives.
+    // Restore all the save's parts. A standard Checkpoint reader sees only raw game files.
     Context c = context();
     assert(folder_name(c) == "0x00863 Animal Crossing  New Leaf");
     const auto saved = snapshot(c.save / "savedata"), extra = snapshot(c.save / "extdata");
+    const auto secure = snapshot(c.save / secure_part);
     const auto name = exported(c);
+    assert(snapshot(game(c, "saves") / name) == saved);
+    assert(snapshot(game(c, ".3dii-u") / name / secure_part) == secure);
     current_progress(c);
     assert(take(c, message) == Restore::Restored);
     assert(snapshot(c.save / "savedata") == saved && snapshot(c.save / "extdata") == extra);
+    assert(snapshot(c.save / secure_part) == secure);
     assert(bytes(c.save / "settings.ini") == "must stay");
     assert(bytes(transaction(c) / "previous" / "savedata" / "new-progress") == "current save");
+    assert(bytes(transaction(c) / "previous" / secure_part / secure_slot) == current_value);
     assert(!fs::exists(c.save / "save_restore"));
     assert(bytes(c.save / "save_imported") == "Checkpoint restore\n");
     assert(take(c, message) == Restore::None);
@@ -163,6 +175,7 @@ int main() {
     current_progress(c);
     assert(stage(c, message) && take(c, message) == Restore::Restored);
     assert(snapshot(c.save / "savedata") == saved);
+    assert(snapshot(c.save / secure_part) == secure);
 
     // Once committed, cleanup failure may allow play. Never roll back or reject later game changes.
     c = context(); exported(c); current_progress(c);
@@ -218,13 +231,17 @@ int main() {
     assert(take(c, message) == Restore::Restored);
     assert(bytes(c.save / "extdata" / id1 / "photo") == "photo1" + binary);
 
-    // A paired snapshot with no extdata removes later extdata, keeping its previous copy.
+    // A paired snapshot with no extdata or secure values retires the later copies.
     c = context();
     fs::remove_all(c.save / "extdata");
+    fs::remove_all(c.save / secure_part);
     exported(c);
     file(c.save / "extdata" / id2 / "later", "later");
+    file(c.save / secure_part / secure_slot, current_value);
     assert(take(c, message) == Restore::Restored && !fs::exists(c.save / "extdata"));
+    assert(!fs::exists(c.save / secure_part));
     assert(bytes(transaction(c) / "previous" / "extdata" / id2 / "later") == "later");
+    assert(bytes(transaction(c) / "previous" / secure_part / secure_slot) == current_value);
 
     // An ordinary external Checkpoint save has no metadata: leave existing extdata alone.
     c = context();
@@ -233,6 +250,8 @@ int main() {
     assert(stage(c, message) && take(c, message) == Restore::Restored);
     assert(bytes(c.save / "savedata" / "external.dat") == "from 3DS");
     assert(snapshot(c.save / "extdata") == untouched_extra);
+    assert(!fs::exists(c.save / secure_part));
+    assert(bytes(transaction(c) / "previous" / secure_part / secure_slot) == saved_value);
 
     // Missing SD and malformed/foreign requests retain both the current pair and request.
     c = context();
@@ -256,13 +275,18 @@ int main() {
     c = context(); const auto paired = exported(c); current_progress(c);
     file(game(c, ".3dii-u") / paired / "pair.txt", record(c, paired) + "../ticket\n");
     assert(take(c, message) == Restore::Deferred); assert_current(c);
+    c = context(); const auto bad_secure = exported(c); current_progress(c);
+    const auto metadata = game(c, ".3dii-u") / bad_secure / secure_part;
+    fs::remove_all(metadata);
+    file(metadata, "not a directory");
+    assert(take(c, message) == Restore::Deferred); assert_current(c);
     // A write failure while staging creates no request and remains retryable.
     c = context(); assert(export_backup(c, now, message));
     allow = [](const char *op, const fs::path &, const fs::path &) { return std::string(op) != "write"; };
     assert(!stage(c, message) && !fs::exists(c.save / "save_restore"));
     reset_faults(); assert(stage(c, message));
 
-    // Fault each mutation/flush in a real restore. A nonfatal outcome never exposes a mixed pair.
+    // Fault each mutation and flush. A nonfatal outcome exposes one complete snapshot.
     c = context(); exported(c); current_progress(c); reset_faults();
     assert(take(c, message) == Restore::Restored);
     const int mutations = operation;
@@ -270,12 +294,15 @@ int main() {
         reset_faults();
         c = context(); exported(c); current_progress(c);
         const auto before_save = snapshot(c.save / "savedata"), before_extra = snapshot(c.save / "extdata");
+        const auto before_secure = snapshot(c.save / secure_part);
         reset_faults(); fail_at = failure;
         const Restore result = take(c, message);
         reset_faults();
         if (result != Restore::Unsafe) {
-            const bool old = snapshot(c.save / "savedata") == before_save && snapshot(c.save / "extdata") == before_extra;
-            const bool restored = snapshot(c.save / "savedata") == saved && snapshot(c.save / "extdata") == extra;
+            const bool old = snapshot(c.save / "savedata") == before_save && snapshot(c.save / "extdata") == before_extra &&
+                             snapshot(c.save / secure_part) == before_secure;
+            const bool restored = snapshot(c.save / "savedata") == saved && snapshot(c.save / "extdata") == extra &&
+                                  snapshot(c.save / secure_part) == secure;
             assert(old || restored);
         }
         assert(bytes(c.save / "settings.ini") == "must stay");
@@ -285,22 +312,34 @@ int main() {
         if (recovered == Restore::Deferred) recovered = take(c, message);
         assert(recovered == Restore::Restored || recovered == Restore::None);
         assert(snapshot(c.save / "savedata") == saved && snapshot(c.save / "extdata") == extra);
+        assert(snapshot(c.save / secure_part) == secure);
     }
 
-    // Simulate an interrupted mixed pair, then a failed rollback: originals are retained, startup is blocked.
+    // An interrupted restore that can't roll back secure values must block startup and keep the old files.
     c = context(); const auto crash_name = exported(c); current_progress(c);
-    Plan p{crash_name, 3, 3, 3};
+    Plan p{crash_name, 7, 7, 7};
     const auto tx = transaction(c);
     assert(mkdirs(tx / "next") && mkdirs(tx / "previous"));
+    for (unsigned mask : {1u, 3u}) {
+        const auto legacy = tx / "legacy";
+        Plan parsed;
+        assert(put(legacy, plan_record(c, {crash_name, mask, mask, mask})));
+        assert(read_plan(c, legacy, parsed) && parsed.selected == mask && parsed.original == mask && parsed.after == mask);
+        assert(erase(legacy));
+    }
     assert(put(tx / "owner", title_id(c) + "\n") && put(tx / "ready", plan_record(c, p)));
     assert(copy_tree(game(c, "saves") / crash_name, tx / "next" / "savedata"));
     assert(copy_tree(c.save / "extdata", tx / "next" / "extdata"));
+    assert(copy_tree(game(c, ".3dii-u") / crash_name / secure_part, tx / "next" / secure_part));
     assert(move(c.save / "savedata", tx / "previous" / "savedata"));
     assert(move(tx / "next" / "savedata", c.save / "savedata"));
+    assert(move(c.save / secure_part, tx / "previous" / secure_part));
+    assert(move(tx / "next" / secure_part, c.save / secure_part));
     fs::rename(c.card, c.card.string() + "-unplugged");
-    allow = [&](const char *op, const fs::path &from, const fs::path &) { return std::string(op) != "rename" || from != tx / "previous" / "savedata"; };
+    allow = [&](const char *op, const fs::path &from, const fs::path &) { return std::string(op) != "rename" || from != tx / "previous" / secure_part; };
     assert(take(c, message) == Restore::Unsafe);
     assert(bytes(tx / "previous" / "savedata" / "new-progress") == "current save");
+    assert(bytes(tx / "previous" / secure_part / secure_slot) == current_value);
     reset_faults();
     const auto malformed_request = root / "synthetic-request-ticket";
     file(malformed_request, "synthetic protected bytes");

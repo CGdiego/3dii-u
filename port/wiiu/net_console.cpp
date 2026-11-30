@@ -24,10 +24,14 @@
 #include <vector>
 
 #include "rt.h"
+#include "shader_compile.h"
 #include "wiiu.h"
 
 namespace kernel {
 void live_feed(const char *line);  // services/hid.cpp
+void diagnostics_report();
+void set_diagnostics_thread(u32 thread);
+void dump_threads();
 }
 
 u32 rt_log_read(u64 &pos, char *out, u32 max);  // core.cpp
@@ -73,30 +77,62 @@ bool load_sockets() {
 bool mapped(u32 a) { return OSIsAddressValid(a) || OSEffectiveToPhysical(a); }  // Cemu only answers the second
 bool valid(const void *p) { return p && mapped((u32)p); }
 
-// ---- every thread in the process, the system's and the plugins' too: what each waits for, who holds it, where it is and how much it has run
-void dump_thread(const OSThread *t) {
-    char wait[64] = "";
-    if (valid(t->mutex)) {
-        const OSThread *owner = t->mutex->owner;
-        snprintf(wait, sizeof wait, "mutex %08x held by %s", (u32)t->mutex, valid(owner) && valid(owner->name) ? owner->name : "?");
-    } else if (valid(t->queue)) {
-        const void *parent = t->queue->parent;
-        const u32 tag = valid(parent) ? *(const u32 *)parent : 0;
-        snprintf(wait, sizeof wait, "queue %08x tag %08x", (u32)t->queue, tag);
+// Read-only debugger snapshots. Scheduler-owned pointers can change during the
+// validity check itself: never validate one read then dereference a fresh read.
+bool valid_span(const void *p, u32 length) {
+    const u32 at = (u32)p;
+    if (!at || !length || length - 1 > UINT32_MAX - at) return false;
+    if (!mapped(at) || !mapped(at + length - 1)) return false;
+    for (u32 offset = 4096 - (at & 4095); offset < length; offset += 4096)
+        if (!mapped(at + offset)) return false;
+    return true;
+}
+bool copy_thread(const OSThread *live, OSThread &snapshot) {
+    if (!valid_span(live, sizeof snapshot)) return false;
+    memcpy(&snapshot, live, sizeof snapshot);
+    return snapshot.tag == OS_THREAD_TAG;
+}
+void copy_thread_name(const char *name, char (&out)[64]) {
+    strcpy(out, "(no name)");
+    if (!name || (u32)name > UINT32_MAX - 63) return;
+    for (unsigned i = 0; i < 63; ++i) {
+        if (!mapped((u32)name + i)) { out[i] = 0; return; }
+        const char c = name[i];
+        out[i] = c;
+        if (!c) return;
+    }
+    out[63] = 0;
+}
+// Snapshots are best effort, not a globally consistent scheduler freeze. Copy
+// the thread before inspecting fields, then cache every optional nested pointer.
+void dump_thread(const OSThread *live, const OSThread &t) {
+    char name[64], wait[80] = "";
+    copy_thread_name(t.name, name);
+    const OSMutex *const mutex = t.mutex;
+    const OSThreadQueue *const queue = t.queue;
+    if (valid_span(mutex, sizeof *mutex)) {
+        const OSThread *const owner = mutex->owner;
+        snprintf(wait, sizeof wait, "mutex %08x owner=%08x", (u32)mutex, (u32)owner);
+    } else if (valid_span(queue, sizeof *queue)) {
+        const void *const parent = queue->parent;
+        const u32 tag = valid_span(parent, sizeof(u32)) ? *(const u32 *)parent : 0;
+        snprintf(wait, sizeof wait, "queue %08x tag %08x", (u32)queue, tag);
     }
     char frames[220];
     int used = 0;
-    const u32 lo = (u32)t->stackEnd, hi = (u32)t->stackStart;
-    u32 sp = t->context.gpr[1];
-    for (int i = 0; i < 18 && sp >= lo && sp + 8 <= hi && !(sp & 3); i++) {
-        const u32 *frame = (const u32 *)sp;
+    const u32 lo = (u32)t.stackEnd, hi = (u32)t.stackStart;
+    u32 sp = t.context.gpr[1];
+    for (int i = 0; i < 18 && sp >= lo && hi >= 8 && sp <= hi - 8 && !(sp & 3); ++i) {
+        if (!valid_span((const void *)sp, 8)) break;
+        u32 frame[2];
+        memcpy(frame, (const void *)sp, sizeof frame);
         used += snprintf(frames + used, sizeof frames - used, " %08x", frame[1]);
         if (frame[0] <= sp) break;
         sp = frame[0];
     }
     frames[used] = 0;
-    LOG("[ps] %s id %u attr %x state %x prio %d/%d susp %d ran %u ms woke %u pc %08x lr %08x sp %08x [%s] |%s\n", valid(t->name) ? t->name : "(no name)", t->id, (u32)t->attr, (u32)t->state,
-        t->priority, t->basePriority, t->suspendCounter, (u32)(t->coreTimeConsumedNs / 1000000), (u32)t->wakeCount, t->context.srr0, t->context.lr, t->context.gpr[1], wait, frames);
+    LOG("[ps] thread=%08x %s id %u attr %x state %x prio %d/%d susp %d ran %u ms woke %u pc %08x lr %08x sp %08x spin=%u cancel=%x [%s] |%s\n", (u32)live, name, t.id, (u32)t.attr, (u32)t.state,
+        t.priority, t.basePriority, t.suspendCounter, (u32)(t.coreTimeConsumedNs / 1000000), (u32)t.wakeCount, t.context.srr0, t.context.lr, t.context.gpr[1], t.context.spinLockCount, (u32)t.cancelState, wait, frames);
 }
 
 // ---- file system tests from the PC, each on its own thread so a stuck one costs only itself
@@ -263,12 +299,27 @@ bool in_test;
 std::string test_flags;
 
 bool run_command(int c, char *line) {
-    char word[8] = "", path[128] = "", name[16] = "";
-    u32 a = 0, b = 0;
+    char word[16] = "", path[128] = "", name[16] = "";
+    u32 a = 0, b = 0, value = 0;
+    char trailing = 0;
     unsigned long long title = 0;
-    sscanf(line, "%7s", word);
+    sscanf(line, "%15s", word);
     if (!strcmp(word, "ps")) {
         wiiu::log_threads();
+    } else if (!strcmp(word, "diag")) {
+        kernel::diagnostics_report();
+        kernel::dump_threads();
+        wiiu::log_threads();
+        wiiu::gfx_report();
+    } else if (!strcmp(word, "ram")) {
+        LOG("[net-ram] unavailable: this executable lacks checkpoint coordination\n");
+    } else if (!strcmp(word, "state")) {
+        LOG("[net-state] unavailable: this executable lacks checkpoint execution\n");
+    } else if (!strcmp(line, "shader-cache clear")) {
+        LOG("[glsl-cache] %s\n", gpu::request_shader_cache_clear()
+            ? "Clear queued on shader compiler thread." : "Shader compiler unavailable.");
+    } else if (!strcmp(word, "stats")) {
+        wiiu::gfx_report();  // counters and any enabled GPU timestamps, published between frames
     } else if (!strcmp(word, "st")) {
         wiiu::log_status();
     } else if (!strcmp(word, "misses")) {
@@ -293,7 +344,19 @@ bool run_command(int c, char *line) {
             SYSRelaunchTitle(0, nullptr);
         }
     } else if (sscanf(line, "set %15s %u", name, &a) == 2) {  // a renderer switch, from now on: uberall, uberfb, cpuvs 0|1, trace <draws>
-        LOG("[net] set %s %u: %s\n", name, a, wiiu::gfx_set(name, a) ? "done" : "no such switch");
+        bool accepted;
+        if (!strcmp(name, "avtime") && a <= 1) { wiiu::set_av_timing(a != 0); accepted = true; }
+        else if (!strcmp(name, "diag") && a <= 3) { wiiu::set_diagnostics_level(a); accepted = true; }
+        else if (!strcmp(name, "diagthread") && a <= 65535) { kernel::set_diagnostics_thread(a); accepted = true; }
+        else if (!strcmp(name, "bulkcopy") && a <= 1) { __atomic_store_n(&rt_bulk_copy_enabled, a, __ATOMIC_RELAXED); accepted = true; }
+        else if (!strcmp(name, "videoworker") && a <= 1) { wiiu::set_video_worker(a != 0); accepted = true; }
+        else {
+            accepted = wiiu::gfx_set(name, a);
+            // Existing recorder clients can request the expanded CPU timing
+            // sample without an application restart or another TCP connection.
+            if (accepted && !strcmp(name, "cputime")) wiiu::set_av_timing(a != 0);
+        }
+        LOG("[net] set %s %u: %s\n", name, a, accepted ? "done" : "no such switch");
     } else if (sscanf(line, "keep %15s %u", name, &a) == 2) {  // a debug file in the data folder, made or removed, for every boot from the next one on: no reinstall needed
         const std::string kept = wiiu::data_dir() + "/" + name;
         if (!a) remove(kept.c_str());
@@ -397,7 +460,7 @@ std::string save_folder() {
     if (in_test || left) save_flush(true);
     if (in_test) return folder;
     const std::string common = data_dir() + "/save";
-    // a game's own save is <program id>/savedata; the shared extdata a game makes at its first start doesn't count
+    // This user's save data counts before common migration. Shared extdata alone doesn't count.
     enum class SaveProbe { Missing, Present, Unreadable };
     auto has_save = [](const std::string &dir) {
         namespace fs = std::filesystem;
@@ -405,6 +468,12 @@ std::string save_folder() {
         const auto root = fs::status(dir, e);
         if (root.type() == fs::file_type::not_found && (!e || e == std::errc::no_such_file_or_directory)) return SaveProbe::Missing;
         if (e || !fs::is_directory(root)) return SaveProbe::Unreadable;
+        const auto entry_type = [&](const fs::path &path) {
+            const auto status = fs::symlink_status(path, e);
+            if (e != std::errc::no_such_file_or_directory) return status.type();
+            e.clear();
+            return fs::file_type::not_found;
+        };
         for (fs::directory_iterator it(dir, e), end; !e && it != end; it.increment(e)) {
             const bool directory = it->is_directory(e);
             if (e) break;
@@ -412,11 +481,52 @@ std::string save_folder() {
             const auto save = it->path() / "savedata";
             const bool exists = fs::exists(save, e);
             if (e) break;
-            if (!exists) continue;
-            if (!fs::is_directory(save, e) || e) return SaveProbe::Unreadable;
-            const bool empty = fs::is_empty(save, e);
+            if (exists) {
+                if (!fs::is_directory(save, e) || e) return SaveProbe::Unreadable;
+                const bool empty = fs::is_empty(save, e);
+                if (e) break;
+                if (!empty) return SaveProbe::Present;
+            }
+            if (entry_type(it->path()) != fs::file_type::directory || e) return SaveProbe::Unreadable;
+            // These transactions can temporarily move the live directory aside.
+            const auto pending = entry_type(it->path() / save_import_pending);
             if (e) break;
-            if (!empty) return SaveProbe::Present;
+            if (pending != fs::file_type::not_found)
+                return pending == fs::file_type::directory ? SaveProbe::Present : SaveProbe::Unreadable;
+            const auto journal = it->path() / ".checkpoint-restore";
+            const auto journal_type = entry_type(journal);
+            if (e) break;
+            if (journal_type != fs::file_type::not_found) {
+                if (journal_type != fs::file_type::directory) return SaveProbe::Unreadable;
+                const auto ready = entry_type(journal / "ready");
+                if (e) break;
+                // Checkpoint verifies the owner and plan before changing the save.
+                if (ready != fs::file_type::not_found)
+                    return ready == fs::file_type::regular && entry_type(journal / "owner") == fs::file_type::regular && !e
+                        ? SaveProbe::Present : SaveProbe::Unreadable;
+            }
+            const auto secure = it->path() / "savedata.secure";
+            const auto secure_type = entry_type(secure);
+            if (e) break;
+            if (secure_type == fs::file_type::not_found || secure_type == fs::file_type::regular) continue;
+            if (secure_type != fs::file_type::directory) return SaveProbe::Unreadable;
+            // A title can submit a value before creating any guest save files.
+            for (fs::directory_iterator slot(secure, e), last; !e && slot != last; slot.increment(e)) {
+                std::string name = slot->path().filename().string();
+                const bool old = name.ends_with(".old");
+                if (old) name.resize(name.size() - 4);
+                if (name.size() != 8 || name.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
+                const auto slot_type = entry_type(slot->path());
+                if (e) break;
+                if (slot_type == fs::file_type::not_found || slot_type == fs::file_type::directory) continue;
+                if (slot_type != fs::file_type::regular) return SaveProbe::Unreadable;
+                const auto size = fs::file_size(slot->path(), e);
+                if (e) break;
+                if (size == sizeof(u64) && (!old || entry_type(secure / name) == fs::file_type::not_found) && !e)
+                    return SaveProbe::Present;
+                if (e) break;
+            }
+            if (e) break;
         }
         return e ? SaveProbe::Unreadable : SaveProbe::Missing;
     };
@@ -454,8 +564,19 @@ bool debug_flag(const char *name) {
 void log_threads() {
     log_status();
     OSThread *t = OSGetCurrentThread();
-    for (u32 n = 0; n < 256 && valid(t->activeLink.prev); n++) t = t->activeLink.prev;
-    for (u32 n = 0; n < 256 && valid(t); n++, t = t->activeLink.next) dump_thread(t);
+    OSThread snapshot;
+    for (u32 n = 0; n < 256; ++n) {
+        if (!copy_thread(t, snapshot)) break;
+        OSThread *const previous = snapshot.activeLink.prev;
+        if (!previous || !valid_span(previous, sizeof snapshot)) break;
+        t = previous;
+    }
+    for (u32 n = 0; n < 256; ++n) {
+        if (!copy_thread(t, snapshot)) break;
+        OSThread *const next = snapshot.activeLink.next;
+        dump_thread(t, snapshot);
+        t = next;
+    }
     LOG("[ps] end\n");
 }
 

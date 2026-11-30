@@ -55,6 +55,7 @@ void dsp_tick() {
 }
 
 struct Dsp : Service {
+    SERVICE_CHECKPOINT(Dsp)
     using Service::Service;
     void handle(IPC &ipc) override {
         switch (ipc.cmd()) {
@@ -139,5 +140,7 @@ struct Dsp : Service {
 };
 
 void register_dsp() { register_service(std::make_shared<Dsp>("dsp::DSP")); }
+
+
 
 }  // namespace kernel

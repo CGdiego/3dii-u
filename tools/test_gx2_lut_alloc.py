@@ -1,4 +1,4 @@
-"""Exercise lookup texture reuse when the GPU heap cannot grow."""
+"""Exercise Wii U texture allocation and recovery under GPU heap pressure."""
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +14,8 @@ source = (root / 'port/wiiu/gx2_backend.cpp').read_text()
 harness = r'''
 #include <algorithm>
 #include <cassert>
+#include <map>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 using u32 = unsigned;
@@ -26,7 +28,46 @@ struct GX2Texture { struct { void *image; } surface; };
 static GX2Texture make_float_lut(u32, u32) { return {{exhausted ? nullptr : &image}}; }
 static void draw_done() { ++waits; }
 #define FATAL(...) throw std::runtime_error("no LUT storage")
-''' + source[source.index('struct LutTex {'):source.index('constexpr u32 LIGHT_POOL')] + function(source, 'bool find_lut(') + r'''
+#define LOG(...) do {} while (0)
+struct Tex {
+    u64 last_use;
+    u32 mem = 128;
+    u32 addr, w = 8, h = 8, fmt = 0, levels = 1;
+    GX2Texture t = {{&image}};
+    void *spare = nullptr;
+};
+static u64 tex_memory;
+static std::vector<std::unique_ptr<Tex>> textures;
+static std::map<u32, Tex *> tex_index;
+static u32 tex_key(u32 addr, u32, u32, u32, u32) { return addr; }
+static unsigned freed_images, allocation_attempts;
+namespace mem {
+static void host_free(void *p) { if (p) ++freed_images; }
+}
+static void *test_allocate(u32, u32) {
+    ++allocation_attempts;
+    return freed_images >= 3 ? &image : nullptr;
+}
+#define memalign test_allocate
+''' + source[source.index('struct LutTex {'):source.index('constexpr u32 LIGHT_POOL')] + function(source, 'bool find_lut(') + '\n' + function(source, 'u64 trim_idle_textures(u32 wanted, bool exhaust) {') + r'''
+static void relieve_memory(u32 wanted) { draw_done(); trim_idle_textures(wanted, false); }
+''' + function(source, 'void *gpu_memalign(') + r'''
+static void pressure_retry() {
+    use_counter = 10;
+    for (u32 i = 0; i < 4; ++i) {
+        auto t = std::make_unique<Tex>(Tex{i < 3 ? u64(i) : use_counter, 128, i});
+        tex_index.emplace(i, t.get());
+        textures.push_back(std::move(t));
+        tex_memory += 128;
+    }
+    const unsigned before = waits;
+    assert(gpu_memalign(256, 384) == &image);
+    assert(waits == before + 1);
+    assert(freed_images == 3 && allocation_attempts == 3);
+    assert(textures.size() == 1 && tex_index.size() == 1 && tex_memory == 128);
+    assert(textures[0]->last_use == use_counter && tex_index.at(3) == textures[0].get());
+}
+
 int main() {
     std::vector<LutTex> pool;
     LutTex *current = nullptr;
@@ -48,6 +89,7 @@ int main() {
     } catch (const std::runtime_error &) {
         assert(empty.empty() && current == nullptr);
     }
+    pressure_retry();
 }
 '''
 
@@ -56,4 +98,4 @@ with tempfile.TemporaryDirectory(prefix='3dii-lut-') as directory:
     src.write_text(harness)
     subprocess.run([*build3ds.HOST_CXX, '-std=c++20', '-O1', '-static', str(src), '-lpthread', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-print('GX2 lookup allocation failure reuses the oldest live texture and fails cleanly on an empty pool.')
+print('GX2 allocation preserves current-frame textures and retries after reclaiming idle storage.')

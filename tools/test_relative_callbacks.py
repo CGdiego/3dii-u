@@ -27,6 +27,9 @@ def program(targets=(FIRST, SECOND), *, writable=False, slots=None, text_size=0x
     img.segments = [img.text, data]
     img.texts = [img.text]
     img.entry, img.extra_entries, img.volatile, img.cros = BASE, [], set(), None
+    img.cro_switches = {}
+    img.cro_imt_entries = set()
+    img.cro_finally_returns = set()
     img.index()
     return img
 
@@ -36,6 +39,193 @@ def analyzer(img):
 
 
 class RelativeCallbacks(unittest.TestCase):
+    def test_exception_frames_and_trampolines_keep_incoming_registers(self):
+        for snapshot in (False, True):
+            with self.subTest(snapshot=snapshot):
+                img = program()
+                text = bytearray(img.text.data)
+                struct.pack_into('<3I', text, 0, 0xe92d4100, 0xeb00000d, 0xe8bd8100)
+                struct.pack_into('<5I', text, 0x40, 0xe92d5ff0, 0xe28d2028, 0xe1a0100e,
+                                 0xe1a0300d if snapshot else 0xe1a03000, 0xe12fff1e)
+                struct.pack_into('<5I', text, 0x80, 0xe92d5fff, 0xe59f1004 if snapshot else 0xe59f1008,
+                                 0xe79f1001, 0xe12fff31, 0xe12fff1e)
+                img.text.data = bytes(text)
+                an = analyzer(img)
+                an.funcs = dict.fromkeys((BASE, BASE + 0x40, BASE + 0x80), True)
+                em = gen.Emitter(an, None)
+                em.abi = True
+                em.find_flag_returning(list(an.funcs))
+                reg = 'r8 = c->r[8]' if snapshot else 'r8 = 0'
+                for addr in (BASE, BASE + 0x40):
+                    self.assertIn(reg, em.emit_function(addr).splitlines()[1])
+                bridge = em.emit_function(BASE + 0x80)
+                call = next(line for line in bridge.splitlines() if '10008c:' in line)
+                self.assertIn(('SO' if snapshot else 'SOC') + '(); c->pc = tpc;', call)
+
+    def test_arm_linkage_veneer_forwards_locals_to_the_runtime_target(self):
+        cases = [
+            ((0xE59FC000, 0xE79FF00C, 0), True),
+            ((0xE59FC008, 0xE79F800C, 0xE59FC004, 0xE79FF00C, 0, 0), True),
+            ((0xE59FC000, 0xE12FFF1E, 0), False),
+        ]
+        for code, indirect in cases:
+            with self.subTest(code=code):
+                img = program()
+                text = bytearray(0x80)
+                struct.pack_into('<4I', text, 0, 0xE92D4100, 0xE3A08007, 0xEB00000C, 0xE8BD8100)
+                struct.pack_into(f'<{len(code)}I', text, 0x40, *code)
+                img.text = image.Segment('text', BASE, bytes(text), len(text), False)
+                img.texts = img.segments = [img.text]
+                img.index()
+                an = analyzer(img)
+                an.funcs = dict.fromkeys((BASE, BASE + 0x40), True)
+                em = gen.Emitter(an, None)
+                em.abi = True
+                rendered = em.emit_function(BASE)
+                call = next(line for line in rendered.splitlines() if 'f_00100040(c, 0)' in line)
+                self.assertIn(('SO' if indirect else 'SOC') + '();', call)
+                self.assertIn('c->r[8] = r8;', next(line for line in rendered.splitlines() if line.startswith('#define SO()')))
+                # A saved register is also an argument if this caller leaves it untouched.
+                struct.pack_into('<I', text, 4, 0xE1A00000)
+                img.text.data = bytes(text)
+                an = analyzer(img)
+                an.funcs = dict.fromkeys((BASE, BASE + 0x40), True)
+                em = gen.Emitter(an, None)
+                em.abi = True
+                em.find_flag_returning(list(an.funcs))
+                self.assertIn('r8 = c->r[8]' if indirect else 'r8 = 0', em.emit_function(BASE).splitlines()[1])
+
+    def test_computed_arm_call_over_inline_data_forwards_saved_arguments(self):
+        for inline in (False, True):
+            for write_arg in (False, True):
+                with self.subTest(inline=inline, write_arg=write_arg):
+                    img = program()
+                    link = 0xE28FE004 if inline else 0xE1A0E00F
+                    code = [0xE92D4100, 0xE3A08007 if write_arg else 0xE1A00000, link, 0xE512F044]
+                    if inline:
+                        code.append(0)
+                    code.append(0xE8BD8100)
+                    text = struct.pack(f'<{len(code)}I', *code)
+                    img.text = image.Segment('text', BASE, text, len(text), False)
+                    img.texts = img.segments = [img.text]
+                    img.index()
+                    an = analyzer(img)
+                    an.funcs = {BASE: True}
+                    for safe_ranges in ([], [(BASE + 0x40, BASE + 0x80)]):
+                        em = gen.Emitter(an, None)
+                        em.abi = True
+                        em.safe_ranges = safe_ranges
+                        em.find_flag_returning(list(an.funcs))
+                        rendered = em.emit_function(BASE)
+                        call = next(line for line in rendered.splitlines() if '10000c:' in line)
+                        sync = ('SO' if inline else 'SOC') + '(); c->pc = tpc;'
+                        if safe_ranges:
+                            self.assertIn('else { ' + sync, call)
+                        else:
+                            self.assertIn(sync, call)
+                        if not write_arg:
+                            self.assertIn('r8 = c->r[8]' if inline else 'r8 = 0', rendered.splitlines()[1])
+
+    def test_direct_calls_keep_inherited_arguments_for_a_computed_arm_call(self):
+        img = program()
+        text = bytearray(0x60)
+        for offset, branch in ((0, 0xEB000004), (0x20, 0xEB000004)):
+            struct.pack_into('<4I', text, offset, 0xE92D4100, 0xE1A00000, branch, 0xE8BD8100)
+        struct.pack_into('<6I', text, 0x40, 0xE92D4100, 0xE1A00000, 0xE28FE004, 0xE512F044, 0, 0xE8BD8100)
+        img.text = image.Segment('text', BASE, bytes(text), len(text), False)
+        img.texts = img.segments = [img.text]
+        img.index()
+        an = analyzer(img)
+        an.funcs = dict.fromkeys((BASE, BASE + 0x20, BASE + 0x40), True)
+        em = gen.Emitter(an, None)
+        em.abi = True
+        em.find_flag_returning(list(an.funcs))
+        for start in (BASE, BASE + 0x20):
+            rendered = em.emit_function(start)
+            self.assertIn('r8 = c->r[8]', rendered.splitlines()[1])
+            call = next(line for line in rendered.splitlines() if 'bl 1000' in line)
+            self.assertIn('SOC();', call)
+            self.assertIn('c->r[8] = r8;', call)
+
+    def test_executable_fallthrough_faults_or_continues_in_each_mode(self):
+        for width, word in ((4, 0xE1A00000), (2, 0x2000)):
+            for mode in ('safe', 'abi', 'mixed'):
+                for adjacent in (False, True):
+                    with self.subTest(width=width, mode=mode, adjacent=adjacent):
+                        th = int(width == 2)
+                        tail = 0x4770 if th else 0xE12FFF1E  # bx lr
+                        text = word.to_bytes(width, 'little')
+                        if adjacent:
+                            text += tail.to_bytes(width, 'little')
+                        img = program()
+                        img.text = image.Segment('text', BASE, text, len(text), False)
+                        img.texts = img.segments = [img.text]
+                        img.entry = BASE | th
+                        next_pc = (BASE + width) | th
+                        img.extra_entries = [next_pc] if adjacent else []
+                        img.index()
+                        an = analyzer(img)
+                        self.assertEqual(set(an.discover()), {img.entry, *img.extra_entries})
+                        emitter = gen.Emitter(an, None)
+                        emitter.abi = mode in ('abi', 'mixed')
+                        if mode == 'mixed':
+                            emitter.safe_ranges = [(BASE, BASE + width)]
+                        rendered = emitter.emit_function(img.entry)
+                        callee = gen.fname(next_pc) + '(c, 0)'
+                        fault = f'c->pc = 0x{next_pc:x}u; rt_undefined(c, c->pc, 0); return;'
+                        if not adjacent:
+                            self.assertIn(fault, rendered)
+                            self.assertNotIn(callee, rendered)
+                        else:
+                            self.assertIn(callee, rendered)
+                            self.assertNotIn(fault, rendered)
+
+    def test_read_after_saving_register_across_a_prologue_split(self):
+        img = program()
+        text = bytearray(0x70)
+        # Caller puts a value in r8 and calls a function whose first instruction is a separate entry.
+        struct.pack_into('<4I', text, 0, 0xE92D4100, 0xE3A08007, 0xEB00000C, 0xE8BD8100)
+        # mov ip,sp; push {r8,lr}; mov r0,r8; pop {r8,pc}
+        struct.pack_into('<4I', text, 0x40, 0xE1A0C00D, 0xE92D4100, 0xE1A00008, 0xE8BD8100)
+        # A save followed only by restore does not need an incoming r8.
+        struct.pack_into('<2I', text, 0x60, 0xE92D4100, 0xE8BD8100)
+        img.text = image.Segment('text', BASE, bytes(text), len(text), False)
+        img.texts = img.segments = [img.text]
+        img.index()
+        an = analyzer(img)
+        keys = [BASE, BASE + 0x40, BASE + 0x44, BASE + 0x60]
+        an.funcs = dict.fromkeys(keys, True)
+        em = gen.Emitter(an, None)
+        em.abi = True
+        em.find_flag_returning(keys)
+        for key in (BASE + 0x40, BASE + 0x44):
+            self.assertTrue(em.custom_in[key] & (1 << 8))
+        self.assertIn('r8 = c->r[8]', em.emit_function(BASE + 0x44))
+        self.assertIn('r8 = 0', em.emit_function(BASE + 0x60))
+        call = next(line for line in em.emit_function(BASE).splitlines() if 'f_00100040(c, 0)' in line)
+        self.assertIn('c->r[8] = r8;', call)
+
+    def test_conditional_definition_and_tail_paths_preserve_saved_inputs(self):
+        img = program()
+        text = bytearray(0x80)
+        # A taken branch needs r8. The pop in the other branch does not define r8 here.
+        struct.pack_into('<4I', text, 0x40, 0xE92D4100, 0xE3500000, 0x0A000001, 0xE8BD8100)
+        struct.pack_into('<2I', text, 0x54, 0xE1A00008, 0xE8BD8100)
+        # Conditional MOV only defines r8 if its predicate succeeds.
+        struct.pack_into('<5I', text, 0x60, 0xE92D4100, 0xE3500000, 0x03A08000, 0xE1A00008, 0xE8BD8100)
+        img.text = image.Segment('text', BASE, bytes(text), len(text), False)
+        img.texts = img.segments = [img.text]
+        img.index()
+        an = analyzer(img)
+        keys = [BASE + offset for offset in (0x40, 0x54, 0x60)]
+        an.funcs = dict.fromkeys(keys, True)
+        em = gen.Emitter(an, None)
+        em.abi = True
+        em.find_flag_returning(keys)
+        for offset in (0x40, 0x60):
+            self.assertTrue(em.custom_in[BASE + offset] & (1 << 8))
+            self.assertIn('r8 = c->r[8]', em.emit_function(BASE + offset))
+
     def test_pair_discovers_thumb_prologue_and_leaf_as_callable_entries(self):
         an = analyzer(program())
         self.assertEqual(set(an.discover()), {BASE, FIRST, SECOND})

@@ -1,4 +1,4 @@
-"""Verify six raw fixture frames against independent analytical PNGs, exactly."""
+"""Verify the raw fixture frames against independent analytical PNGs, exactly."""
 import argparse
 import hashlib
 import json
@@ -13,7 +13,8 @@ import pngdiff
 
 CASES = {'clear': (400, 240, None), 'triangle': (400, 240, (255, 0, 0, 255)),
          'depth': (400, 240, (0, 255, 0, 255)), 'texture': (400, 240, None),
-         'blend': (400, 240, (80, 64, 64, 255)), 'bottom_clear': (320, 240, None)}
+         'blend': (400, 240, (80, 64, 64, 255)), 'alpha_blend': (400, 240, None),
+         'stencil_noop': (400, 240, None), 'bottom_clear': (320, 240, None)}
 BACKGROUND = bytes((16, 32, 48, 255))
 
 
@@ -27,13 +28,24 @@ def make_analytical(folder):
         # Clip coordinates Â±3/4 map to a centered rectangle occupying3/4 of both
         # axes. After LCD rotation its bounds are x=[50,350), y=[30,210).
         # Pixel centers never lie on its four outer boundaries; no masks/tolerance.
-        if name == 'texture':
+        if name in ('texture', 'alpha_blend'):
             # On the rotated LCD, U increases upward and V increases leftward.
             border = BACKGROUND * 50
-            upper = border + bytes((0, 255, 0, 255)) * 150 + bytes((255, 255, 0, 255)) * 150 + border
-            lower = border + bytes((255, 0, 0, 255)) * 150 + bytes((0, 0, 255, 255)) * 150 + border
+            if name == 'texture':
+                upper_left, upper_right = bytes((0, 255, 0, 255)), bytes((255, 255, 0, 255))
+                lower_left, lower_right = bytes((255, 0, 0, 255)), bytes((0, 0, 255, 255))
+            else:
+                upper_left, upper_right = bytes((24, 48, 72, 255)), bytes((0, 0, 0, 255))
+                lower_left, lower_right = BACKGROUND, bytes((255, 0, 0, 255))
+            upper = border + upper_left * 150 + upper_right * 150 + border
+            lower = border + lower_left * 150 + lower_right * 150 + border
             blank = [BACKGROUND * width] * 30
             rows = blank + [upper] * 90 + [lower] * 90 + blank
+        elif name == 'stencil_noop':
+            blank = BACKGROUND * width
+            # The right half of the PICA quad rotates to the upper half of the LCD.
+            marked = BACKGROUND * 50 + bytes((0, 0, 255, 255)) * 300 + BACKGROUND * 50
+            rows = [blank] * 30 + [marked] * 90 + [blank] * 120
         else:
             rows = [b''.join(bytes(color) if color and 50 <= x < 350 and 30 <= y < 210
                              else BACKGROUND for x in range(width)) for y in range(height)]
@@ -53,8 +65,8 @@ def verify(folder, backend, reference, png_folder):
     if counters.get('backend') != backend:
         raise ValueError('wrong backend')
     if backend == 'productionGX2':
-        if counters.get('native_draws') != 6 or counters.get('pass') is not True:
-            raise ValueError('fixture did not draw six native batches')
+        if counters.get('native_draws') != 9 or counters.get('pass') is not True:
+            raise ValueError('fixture did not draw nine native batches')
         if counters.get('immediate_native_draws') != 1:
             raise ValueError('fixture did not issue its native immediate batch')
         for field in ('immediate_cpu_runs', 'cpu_batches', 'cpu_draws', 'cpu_vertices', 'cpu_route', 'pixel_misses', 'shader_miss_bytes'):

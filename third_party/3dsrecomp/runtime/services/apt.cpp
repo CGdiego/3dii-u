@@ -342,6 +342,7 @@ void apt_notify(u32 signal) {
 }
 
 struct AptService : Service {
+    SERVICE_CHECKPOINT(AptService)
     using Service::Service;
     void handle(IPC &ipc) override {
         switch (ipc.cmd()) {
@@ -593,5 +594,7 @@ void register_apt() {
     register_service(std::make_shared<AptService>("APT:A"));
     register_service(std::make_shared<AptService>("APT:S"));
 }
+
+
 
 }  // namespace kernel

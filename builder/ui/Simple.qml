@@ -101,6 +101,91 @@ ApplicationWindow {
             }
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            Label { text: "Output:" }
+            ComboBox {
+                Layout.preferredWidth: 220
+                Accessible.name: "Output package type"
+                readonly property var formats: ["wup", "wup-update", "homebrew"]
+                model: ["WUP install", "WUP update", "Homebrew (.wuhb)"]
+                currentIndex: formats.indexOf(app.outputFormat)
+                enabled: !win.busy
+                onActivated: function(index) { app.setOutputFormat(formats[index]) }
+            }
+            Button { text: "Homebrew import guide"; visible: app.outputFormat === "homebrew"; onClicked: app.homebrewGuide() }
+            Item { Layout.fillWidth: true }
+        }
+        RowLayout {
+            visible: app.outputFormat === "wup-update"
+            Label { text: "WUP update:" }
+            ComboBox {
+                Accessible.name: "WUP update contents"
+                model: ["Binary only", "Binary + shaders"]
+                currentIndex: app.wupUpdateParts === "binary" ? 0 : 1
+                enabled: !win.busy
+                onActivated: function(index) { app.setWupUpdateParts(index === 0 ? "binary" : "both") }
+            }
+        }
+        RowLayout {
+            visible: app.outputFormat === "wup"
+            Label { text: "Base version" }
+            SpinBox {
+                Accessible.name: "WUP base version"
+                from: 0
+                to: app.maxWupUpdateVersion
+                value: app.wupBaseVersion
+                editable: true
+                onValueModified: app.setWupBaseVersion(value)
+            }
+        }
+        Label {
+            visible: app.outputFormat === "wup"
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: "Keep base version 0 unless the Wii U requires an update to launch."
+        }
+        RowLayout {
+            visible: app.outputFormat === "wup-update"
+            Label { text: "Update version" }
+            SpinBox {
+                Accessible.name: "WUP update version"
+                from: 1
+                to: app.maxWupUpdateVersion
+                value: app.wupUpdateVersion
+                editable: true
+                onValueModified: app.setWupUpdateVersion(value)
+            }
+        }
+        PathRow {
+            visible: app.outputFormat === "wup-update"
+            label: "Matching base manifest..."
+            text: app.wupBaseText
+            onChoose: app.chooseWupBase()
+        }
+        Button { visible: app.outputFormat === "wup-update" && app.hasWupBase; text: "Clear selection"; onClicked: app.clearWupBase() }
+        Label {
+            visible: app.outputFormat === "wup-update"
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: "Select the .base.json saved beside the full WUP installed on your Wii U."
+        }
+        RowLayout {
+            visible: app.outputFormat === "homebrew"
+            Layout.fillWidth: true
+            Label { text: "Homebrew build:" }
+            ComboBox {
+                Layout.preferredWidth: 260
+                Accessible.name: "Homebrew build contents"
+                readonly property var keys: ["full", "binary", "shaders", "both"]
+                model: ["Full game (.wuhb)", "Binary only (.rpx)", "Shaders only", "Binary + shaders"]
+                currentIndex: keys.indexOf(app.homebrewParts)
+                enabled: !win.busy
+                onActivated: function(index) { app.setHomebrewParts(keys[index]) }
+            }
+            Item { Layout.fillWidth: true }
+        }
+
         TabBar {
             id: tabs
             objectName: "tabs"
@@ -119,9 +204,9 @@ ApplicationWindow {
             ColumnLayout {  // what every build needs
                 spacing: 8
                 PathRow { label: "Game..."; text: app.hasGame ? app.gameName + "   " + app.meta : "Choose one of your 3DS games"; onChoose: app.chooseGame() }
-                PathRow { label: "Wii U otp.bin..."; text: app.otpText; onChoose: app.chooseOtp() }
+                PathRow { visible: app.outputFormat !== "homebrew"; label: "Wii U otp.bin..."; text: app.otpText; onChoose: app.chooseOtp() }
                 PathRow { label: "3DS keys..."; text: app.keysText; onChoose: app.chooseKeys() }
-                PathRow { label: "3DS system files..."; text: app.sysText; onChoose: app.chooseSystem() }
+                PathRow { visible: app.outputFormat !== "homebrew" || app.homebrewParts === "full"; label: "3DS system files..."; text: app.sysText; onChoose: app.chooseSystem() }
                 GridLayout {
                     columns: 2
                     columnSpacing: 12
@@ -211,9 +296,16 @@ ApplicationWindow {
                 }
                 RowLayout {
                     visible: app.gameMenu
+                    enabled: !win.busy
+                    Label { text: "In-game menu style:" }
+                    RadioButton { text: "New"; checked: app.menuStyle === "new"; onClicked: app.setMenuStyle("new") }
+                    RadioButton { text: "Classic"; checked: app.menuStyle === "classic"; onClicked: app.setMenuStyle("classic") }
+                }
+                RowLayout {
+                    visible: app.gameMenu
                     Label { text: "Overlay shortcut:" }
                     OverlayShortcut { builder: app }
-                    Label { visible: !app.menuShortcut; text: "L Stick or ZL + ZR" }
+                    Label { visible: !app.menuShortcut; text: "L Stick" }
                 }
                 RowLayout {
                     Label { text: "Start-up screens:" }
@@ -255,6 +347,7 @@ ApplicationWindow {
                         onActivated: (i) => app.pickCard(app.cards[i].path)
                     }
                     Button { text: "Look again"; enabled: !win.busy; onClicked: app.refreshCards() }
+                    Button { text: "Online Play…"; enabled: !win.busy; onClicked: app.configureOnline() }
                 }
                 PathRow { visible: app.target === "folder"; label: "Folder..."; text: app.destText; onChoose: app.chooseFolder() }
                 PathRow { label: "Build folder..."; text: app.buildText; removable: app.buildCustom; onChoose: app.chooseBuild(); onRemove: app.defaultBuild() }

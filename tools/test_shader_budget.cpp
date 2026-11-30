@@ -1,5 +1,6 @@
 #undef NDEBUG
 #include "latte_program.h"
+#include "gfd_index.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -73,6 +74,8 @@ static void GX2SetShaderModeEx(int mode, u32 vs, u32 vstack, u32 gs, u32 gstack,
 }
 #define LOG(...) ((void)0)
 #define FATAL(...) throw std::runtime_error("invalid shader")
+constexpr bool TRUE = true;
+static void GX2SetRasterizerClipControlEx(bool a, bool b, bool c) { assert(a && b && c); }
 #include "shader_budget_gpu.inc"
 struct GX2VertexShader {
     struct {
@@ -108,6 +111,7 @@ static bool glsl_vs = true, in_cemu = false;
 constexpr u32 MISSED = ~0u, COMPILED_HERE = 0x7ffffffe, GX2_INVALIDATE_MODE_CPU_SHADER = 1, GX2_SHADER_PROGRAM_ALIGNMENT = 256;
 static std::vector<CompileDone> completions;
 static std::map<int, int> ps_seen;
+static u64 ps_fallback_epoch = 1;
 static const void* ps_last_ds;
 static unsigned discarded;
 static bool shader_compile_take(CompileDone& d) {
@@ -132,9 +136,7 @@ static void* memalign(size_t, size_t) {
     return nullptr;
 }
 #include "shader_budget_install.inc"
-struct GfdShader {
-    u32 head_at, head_len, prog_at, prog_len;
-};
+using GfdShader = gfd_index::Shader;
 constexpr u32 kShaderIndexMagic = 0x53484458, kShaderIndexVersion = 1;
 static std::vector<GfdShader> gfd_vs, gfd_ps;
 static std::vector<u8> gfd_file_head, gfd_end;
@@ -184,7 +186,9 @@ static std::vector<u8> index_file() {
 static void scan(const std::vector<u8>& v, const std::vector<u8>& idx = index_file()) {
     gfd_vs.clear();
     gfd_ps.clear();
-    gfd_scan(v.data(), (u32)v.size(), idx.data(), (u32)idx.size());
+    auto complete = v;
+    block(complete, 1, {});  // Synthetic fixtures include the END block required by the production loader.
+    gfd_scan(complete.data(), (u32)complete.size(), idx.data(), (u32)idx.size());
 }
 static std::vector<u8> current_file;
 static std::vector<u8> read_file(const std::string&) {
