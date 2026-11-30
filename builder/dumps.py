@@ -180,7 +180,12 @@ class Dump:
     def encrypted(self):
         """whether this needs decrypt.py first: the CIA's layer or the NCCH's is still on"""
         try:
-            ncch(self.program_source())
+            if self.kind == 'dlc' and self.cia:
+                for i, (_, _, _, _, offset) in enumerate(self.cia.contents):
+                    if offset is not None:
+                        ncch(self.cia.content(i))
+            else:
+                ncch(self.program_source())
             return False
         except DumpError:
             return True

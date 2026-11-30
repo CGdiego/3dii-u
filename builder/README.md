@@ -16,7 +16,7 @@ No game data and no keys come with the builder. Everything it builds from is you
    - You can change or remove either later, under **Extras**.
    - Then it asks about a **mod** (see [Mods](#mods)): pick its `.zip` or its folder. **Extras** has it too.
 4. **Your Files**: the lights turn cyan when the builder has what it needs.
-   - **3DS keys** are only needed for encrypted dumps. The builder decrypts them the way `cia_to_decrypted_3ds.py` does: makerom turns a game's CIA into a `.3ds`, then pyctr decrypts it, with `boot9.bin` and `seeddb.bin` from your own 3DS. It looks for them in `.3ds` in your user folder (`C:\Users\<you>\.3ds`), pyctr's own place; choose another folder if yours are elsewhere. GodMode9 can dump both from a 3DS.
+   - **3DS keys** are only needed for encrypted dumps. The builder decrypts them the way `cia_to_decrypted_3ds.py` does: makerom turns a game's CIA into a `.3ds`, then pyctr decrypts it, with `boot9.bin` from your own 3DS. Add `seeddb.bin` for dumps that use title seed encryption. It looks for them in `.3ds` in your user folder (`C:\Users\<you>\.3ds`), pyctr's own place; choose another folder if yours are elsewhere. GodMode9 can dump both from a 3DS.
    - **Wii U otp.bin** comes from your own console's NAND backup. The WUP is packed with the key inside it; the builder never shows or stores that key.
    - **3DS system files** are needed by some games, including Miitopia. If prompted, choose the folder containing both `0004009b` and `000400db` from your own 3DS. See [What you need to supply](../README.md#what-you-need-to-supply).
 5. **Output**: choose **WUP install** or **Homebrew (.wuhb)**. Homebrew supports full games and small executable/shader exports; see [Homebrew output and small exports](#homebrew-output-and-small-exports). **Put it on**: your SD card (cards set up for a Wii U come first), or a folder.
@@ -229,7 +229,7 @@ Windows 10 or 11 for now (Linux is planned):
   - An encrypted `.3ds`: the same pyctr step, on a copy, so your dump is never changed.
   - An update's CIA: pyctr alone. makerom won't make a card image from an update ("This CIA cannot be converted to CCI").
   - DLC: pyctr alone, content by content.
-  - Seeds for games from firmware 9.6 on come from `seeddb.bin`.
+  - The Builder reads title seeds from `seeddb.bin` when decrypting content that uses seed encryption.
 - `dumps.py` reads the plain dump and checks every part against the hashes in its own header. A bad decryption or a damaged dump stops the build there, before anything is built. Dumps that were decrypted by another tool but still carry their "encrypted" flags are recognised by those same hashes.
 - `pipeline.py` does the rest, in folders of its own (`builder_work/`, `build_win_builder/`):
   1. Unpacks the game, its update and its DLC, then puts the mods in (`mods.py`: IPS and BPS patches, and a RomFS writer that rebuilds each of the nine tested games' RomFS byte for byte the same when nothing changes).

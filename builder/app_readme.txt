@@ -8,7 +8,7 @@ WHAT YOU NEED
 
 - A Windows 10 or 11 PC (64-bit). While a game builds, drive C: needs about three times the game's size free.
 - Your 3DS game dump: a .3ds, .cci, .cia, .cxi or .app file, encrypted or decrypted. Its update and DLC too, if you want them in.
-- For encrypted dumps: boot9.bin and seeddb.bin from your own 3DS, from GodMode9. Put them in C:\Users\<you>\.3ds, or choose their folder in the builder.
+- For encrypted dumps: boot9.bin from your own 3DS, from GodMode9. Some encrypted titles also need their title seed in seeddb.bin. Use C:\Users\<you>\.3ds or choose your key folder in the Builder.
   - boot9.bin: open [M:] MEMORY VIRTUAL, highlight boot9.bin and press Y, then open [0:] SDCARD, press Y again and choose Copy.
   - seeddb.bin: press HOME, choose More..., then Build support files. It lands in gm9/out on the SD card.
   Each row under "Your Files" in the builder has an "Info" button with these steps, and the Help page's questions and answers have them too.

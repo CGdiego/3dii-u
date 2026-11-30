@@ -323,7 +323,7 @@
   "The build engine is missing": "De bouwengine ontbreekt",
   "The build stopped": "De build is gestopt",
   "The builder can't write there: {e}": "De Builder kan daar niet schrijven: {e}",
-  "The builder needs the keys from your own 3DS to read it. Choose the folder with boot9.bin and seeddb.bin under 3DS keys, then pick the game again.": "De Builder heeft de sleutels van je eigen 3DS nodig om hem te lezen. Kies de map met boot9.bin en seeddb.bin bij 3DS-sleutels en kies de game daarna opnieuw.",
+  "Choose the folder with boot9.bin from your own 3DS under 3DS keys, then pick the game again.": "Kies de map met boot9.bin van je eigen 3DS bij 3DS-sleutels en kies de game daarna opnieuw.",
   "The engine folder next to 3Dii U Builder.exe holds the recompiler and its toolchain. Copy the whole 3Dii U Builder folder again, engine folder included.": "De map engine naast 3Dii U Builder.exe bevat de recompiler en de toolchain. Kopieer de hele map 3Dii U Builder opnieuw, met de map engine.",
   "The file couldn't be saved": "Het bestand kon niet opgeslagen worden",
   "The first build takes a while: the code is recompiled and the shaders compiled ahead. Building again reuses what's cached.": "De eerste build duurt even: de code wordt opnieuw gecompileerd en de shaders vooraf. Opnieuw bouwen gebruikt wat al in de cache staat.",

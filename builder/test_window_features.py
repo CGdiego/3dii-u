@@ -115,7 +115,7 @@ try:
     assert gui.private(os.path.join(home, 'games', 'x.3ds')) == os.path.join('%USERPROFILE%', 'games', 'x.3ds')
 
     # remembered extras: a mod chosen for a game is kept for it, and forgetting drops it
-    state.game = SimpleNamespace(title_id=0x0004000000033500, path=game, unique=1)
+    state.game = SimpleNamespace(title_id=0x0004000000033500, path=game, unique=1, encrypted=lambda: False)
     state.set_extra('mod', os.path.join(base, 'mod.zip'), 'some files')
     assert state.st['extras']['0004000000033500']['mod'] == os.path.join(base, 'mod.zip')
     state.resetGameOptions()

@@ -3,7 +3,7 @@
 
     pipeline.py --game <dump> [--update <dump>] [--dlc <dump>] [--mod <folder or .zip> ...] [--keys <folder>] [--emulator <folder>] --otp <otp.bin> (--card D: | --out <folder>) [--keep] [--jobs N]
 
---keys: the folder with boot9.bin and seeddb.bin from your own 3DS, ~/.3ds by default; only encrypted dumps need it, and they're decrypted the way
+--keys: the folder with boot9.bin from your own 3DS, ~/.3ds by default. Add seeddb.bin for encrypted dumps that use title seeds. Decryption works the way
 cia_to_decrypted_3ds.py does it (decrypt.py). --emulator: a 3DS emulator's user folder (Azahar, Citra) or the 0004009b folder GodMode9 copies off
 your 3DS, for the system archives (shared font, Mii data) if this PC has none yet. --otp: your Wii U's otp.bin, for the common key the WUP is
 packed with; Homebrew output does not require otp.bin. Choose --output-format homebrew for a full WUHB, or add
@@ -296,7 +296,7 @@ def main():
     ap.add_argument('--download-play-child', type=int, metavar='INDEX',
                     help='build the selected embedded child in the Builder work folder for Cemu (THREEDII_MEASURE=1)')
     ap.add_argument('--mod', action='append', default=[], help="a mod in Luma's layout (luma/titles/<title id>/: romfs, code.ips/.bps/.bin); several go on in order")
-    ap.add_argument('--keys', help='boot9.bin and seeddb.bin from your own 3DS (default ~/.3ds)')
+    ap.add_argument('--keys', help='boot9.bin from your own 3DS and seeddb.bin if the dump uses seed encryption (default ~/.3ds)')
     ap.add_argument('--emulator', help='a 3DS emulator\'s user folder (Azahar, Citra) or the 0004009b folder GodMode9 copies off your 3DS '
                                          '(title, in CTRNAND), for the system archives')
     ap.add_argument('--otp')
@@ -447,7 +447,7 @@ def build(a):
                 extras.append(d)
         encrypted = [d for d in [game] + extras if d.encrypted()]
         if encrypted and not decrypt.have_keys(a.keys):
-            fail(f'{os.path.basename(encrypted[0].path)} is encrypted. Put boot9.bin and seeddb.bin from your own 3DS in {a.keys or decrypt.KEYS_DEFAULT}.')
+            fail(f'{os.path.basename(encrypted[0].path)} is encrypted. Put boot9.bin from your own 3DS in {a.keys or decrypt.KEYS_DEFAULT}.')
         problem = user_files.check_key_folder(a.keys or decrypt.KEYS_DEFAULT) if encrypted else None
         if problem:
             fail(problem)

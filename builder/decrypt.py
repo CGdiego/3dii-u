@@ -7,6 +7,8 @@ What comes out is a plain dump, which dumps.py then checks against its own hashe
 import os
 import sys
 
+from user_files import check_seeddb
+
 KEYS_DEFAULT = os.path.join(os.path.expanduser('~'), '.3ds')
 
 
@@ -15,18 +17,21 @@ class DecryptError(Exception):
 
 
 def use_keys(folder):
-    """point pyctr at a key folder other than ~/.3ds (it reads BOOT9_PATH and SEEDDB_PATH, and its boot9 search list once loaded)"""
-    if not folder or os.path.normcase(os.path.abspath(folder)) == os.path.normcase(KEYS_DEFAULT):
-        return
+    """Point pyctr at the selected key folder and refresh any available title seeds."""
+    folder = folder or KEYS_DEFAULT
+    custom = os.path.normcase(os.path.abspath(folder)) != os.path.normcase(KEYS_DEFAULT)
     boot9, seeddb = os.path.join(folder, 'boot9.bin'), os.path.join(folder, 'seeddb.bin')
-    if os.path.isfile(boot9):
+    if custom and os.path.isfile(boot9):
         os.environ['BOOT9_PATH'] = boot9
         if 'pyctr.crypto.engine' in sys.modules:
             sys.modules['pyctr.crypto.engine'].b9_paths.insert(0, boot9)
-    if os.path.isfile(seeddb):
-        os.environ['SEEDDB_PATH'] = seeddb
+    if os.path.isfile(seeddb) and check_seeddb(seeddb) is None:
+        if custom:
+            os.environ['SEEDDB_PATH'] = seeddb
+        # pyctr caches its default search, so retrying after adding a file must reload it.
         if 'pyctr.crypto.seeddb' in sys.modules:
-            sys.modules['pyctr.crypto.seeddb'].load_seeddb(seeddb)
+            with open(seeddb, 'rb') as source:
+                sys.modules['pyctr.crypto.seeddb'].load_seeddb(source)
 
 
 def have_keys(folder):
@@ -42,9 +47,12 @@ def converter():
     return cia_to_decrypted_3ds
 
 
+def _seed_error(path, error):
+    return DecryptError(f'{os.path.basename(path)} needs a matching 3DS title seed ({error}). Put seeddb.bin containing that seed alongside boot9.bin.')
+
+
 def _reader(path):
     """pyctr's reader of a dump, and the NCCH of its program"""
-    converter()
     from pyctr.type.cci import CCIReader
     from pyctr.type.cia import CIAReader
     from pyctr.type.ncch import NCCHReader
@@ -62,6 +70,7 @@ def _reader(path):
 
 def program_icon(path):
     """product code and SMDH of an encrypted dump's program, decrypted on the fly"""
+    conv = converter()
     try:
         r, ncch = _reader(path)
         with r:
@@ -72,8 +81,10 @@ def program_icon(path):
             return ncch.product_code, smdh
     except DecryptError:
         raise
+    except conv.SEED_ERRORS as e:
+        raise _seed_error(path, e) from None
     except Exception as e:
-        raise DecryptError(f'pyctr couldn\'t read it: {e}. Check that boot9.bin and seeddb.bin from your own 3DS are in the key folder.') from None
+        raise DecryptError(f'pyctr couldn\'t read it: {e}') from None
 
 
 def to_plain(path, out_base, kind='game'):
@@ -83,24 +94,28 @@ def to_plain(path, out_base, kind='game'):
     conv = converter()
     with open(path, 'rb') as f:
         head = f.read(0x200)
-    if head[:4] == b'\x20\x20\x00\x00' and kind in ('game', 'demo'):
-        out = out_base + '.3ds'
-        if not conv.convert_and_decrypt(path, out):
-            raise DecryptError('Decrypting this CIA failed: the log above says where.')
-        return out
-    if head[0x100:0x104] == b'NCSD':
-        import shutil
-        out = out_base + '.3ds'
-        shutil.copyfile(path, out)
-        if not (conv.decrypt_in_place(out) and conv.verify(out)):
-            raise DecryptError('Decrypting this .3ds failed: the log above says where.')
-        return out
+    try:
+        if head[:4] == b'\x20\x20\x00\x00' and kind in ('game', 'demo'):
+            out = out_base + '.3ds'
+            if not conv.convert_and_decrypt(path, out):
+                raise DecryptError('Decrypting this CIA failed: the log above says where.')
+            return out
+        if head[0x100:0x104] == b'NCSD':
+            import shutil
+            out = out_base + '.3ds'
+            shutil.copyfile(path, out)
+            if not (conv.decrypt_in_place(out) and conv.verify(out)):
+                raise DecryptError('Decrypting this .3ds failed: the log above says where.')
+            return out
+    except conv.SEED_ERRORS as e:
+        raise _seed_error(path, e) from None
     out = out_base + '.cxi'
     _full_decrypted(path, None, out)
     return out
 
 
 def _full_decrypted(path, index, out):
+    conv = converter()
     try:
         r, ncch = _reader(path)
         with r:
@@ -113,17 +128,21 @@ def _full_decrypted(path, index, out):
                     o.write(chunk)
     except DecryptError:
         raise
+    except conv.SEED_ERRORS as e:
+        raise _seed_error(path, e) from None
     except Exception as e:
         raise DecryptError(f'pyctr couldn\'t decrypt it: {e}') from None
 
 
 def dlc_contents(path, out_dir):
     """every content of a DLC CIA, decrypted, as plain NCCH files: {content index: path}"""
-    converter()
+    conv = converter()
     from pyctr.type.cia import CIAReader
     try:
         with CIAReader(path) as r:
             indices = sorted(r.contents)
+    except conv.SEED_ERRORS as e:
+        raise _seed_error(path, e) from None
     except Exception as e:
         raise DecryptError(f'pyctr couldn\'t read this DLC: {e}') from None
     out = {}

@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,88 @@ SOURCE = Path(os.environ.get('CIA_CONVERTER_SOURCE', HERE / 'cia_to_decrypted_3d
 spec = importlib.util.spec_from_file_location('converter_under_test', SOURCE)
 conv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(conv)
+
+
+class SeedPrompt(unittest.TestCase):
+    def test_only_seed_errors_ask_for_database(self):
+        from pyctr.crypto.seeddb import MissingSeedError
+        from pyctr.type.ncch import NCCHSeedError
+        import decrypt
+        from pyctr.type.cia import CIAReader
+
+        operations = (
+            ('metadata.cia', 'program_icon', decrypt, '_reader', lambda path: decrypt.program_icon(path)),
+            ('update.cia', '_full_decrypted', decrypt, '_reader',
+             lambda path: decrypt._full_decrypted(path, None, path + '.out')),
+            ('extras.cia', 'dlc_contents', sys.modules[CIAReader.__module__], 'CIAReader',
+             lambda path: decrypt.dlc_contents(path, '.')),
+        )
+        for path, name, module, member, action in operations:
+            for error in (MissingSeedError('synthetic title'), NCCHSeedError('seed verification'), ValueError('invalid input')):
+                with self.subTest(operation=name, error=type(error).__name__), patch.object(module, member, side_effect=error):
+                    with self.assertRaises(decrypt.DecryptError) as caught:
+                        action(path)
+                    self.assertEqual('seeddb.bin' in str(caught.exception), not isinstance(error, ValueError))
+
+    def test_base_cia_and_card_keep_seed_error_from_converter(self):
+        from pyctr.crypto.seeddb import MissingSeedError
+        import decrypt
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, header, member in (('base.cia', b'\x20\x20\0\0', 'convert_and_decrypt'),
+                                         ('base.3ds', bytes(0x100) + b'NCSD', 'decrypt_in_place')):
+                source = root / name
+                source.write_bytes(header)
+                with patch.object(decrypt.converter(), member, side_effect=MissingSeedError('synthetic title')):
+                    with self.assertRaisesRegex(decrypt.DecryptError, rf'{name}.*seeddb\.bin'):
+                        decrypt.to_plain(str(source), str(root / 'plain'))
+                self.assertEqual(source.read_bytes(), header)
+
+    def test_converter_does_not_swallow_missing_seed(self):
+        from pyctr.crypto.seeddb import MissingSeedError
+
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            path = Path(directory) / 'staged.3ds'
+            path.touch()
+            with patch.object(conv, 'CCIReader', side_effect=MissingSeedError('synthetic title')) as reader:
+                with self.assertRaises(MissingSeedError):
+                    conv.decrypt_in_place(path)
+            self.assertTrue(reader.call_args.args[0].closed)
+            path.unlink()
+
+    def test_retry_loads_seed_database_added_to_default_folder(self):
+        import decrypt
+        import pyctr.crypto.seeddb as upstream
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(decrypt, 'KEYS_DEFAULT', directory):
+            seeddb = Path(directory) / 'seeddb.bin'
+            seen = []
+            with patch.object(upstream, 'load_seeddb', side_effect=lambda source: seen.append(source.read())):
+                decrypt.use_keys('')
+                self.assertEqual(seen, [])
+                seeddb.write_bytes(bytes(16))
+                decrypt.use_keys('')
+                self.assertEqual(seen, [bytes(16)])
+
+    def test_dlc_checks_later_present_content_for_encryption(self):
+        import dumps
+
+        dlc = dumps.Dump.__new__(dumps.Dump)
+        dlc.kind = 'dlc'
+        dlc.cia = SimpleNamespace(contents=[(0, 0, 0, 512, 0), (1, 1, 0, 512, None), (2, 2, 0, 512, 512)])
+        plain = bytearray(0x200)
+        plain[0x100:0x104] = b'NCCH'
+        plain[0x18f] = 4
+
+        def content(index):
+            self.assertNotEqual(index, 1)
+            return SimpleNamespace(pread=lambda *_: plain if index == 0 else bytes(0x200))
+
+        dlc.cia.content = content
+        self.assertTrue(dlc.encrypted())
+        dlc.cia.contents.pop()
+        self.assertFalse(dlc.encrypted())
 
 
 class Conversion(unittest.TestCase):

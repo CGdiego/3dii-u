@@ -891,8 +891,8 @@ class App(QObject):
             self.tell('That isn\'t a game', 'It looks like a system title.', 'error')
             return
         if d.encrypted() and not decrypt.have_keys(self.st['keys']):
-            self.tell('This dump is encrypted', 'The builder needs the keys from your own 3DS to read it. Choose the folder with boot9.bin and seeddb.bin '
-                                                'under 3DS keys, then pick the game again.', 'warn')
+            self.tell('This dump is encrypted', 'Choose the folder with boot9.bin from your own 3DS '
+                       'under 3DS keys, then pick the game again.', 'warn')
             return
         try:
             decrypt.use_keys(self.st['keys'])
@@ -1749,6 +1749,7 @@ class App(QObject):
                 self.refresh_note()
         else:
             self.set(dlcText=text, hasDlc=d is not None)
+        self.refresh_files()
 
     @Slot()
     def chooseKeys(self):
@@ -2010,7 +2011,7 @@ class App(QObject):
 
     def refresh_files(self):
         keys, otp = self.st['keys'], self.st.get('otp', '')
-        needed = bool(self.game and self.game.encrypted())
+        needed = any(d and d.encrypted() for d in (self.game, self.update, self.dlc))
         card, folder = self.st.get('card', ''), self.st.get('folder', '')
         if self._s['target'] == 'card':
             dest = f'{card}   {"Wii U card" if os.path.isdir(os.path.join(card, "wiiu")) else "SD card"}' if card else 'No SD card found'
