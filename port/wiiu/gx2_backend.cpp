@@ -5082,12 +5082,8 @@ struct ConsoleHost : vcmenu::Host {
         wiiu::romfs_end();
         return std::string((const char *)d.data(), d.size());
     }
-    bool has_state() override {  // the newest backup on the card is its restore point
-        wiiu::fs_begin(0xC011);
-        const bool there = save_backup::newest_backup(vc_backup);
-        wiiu::fs_end();
-        return there;
-    }
+    // the newest backup on the card is its restore point, as the card thread last found it: this thread draws, and never waits on the card
+    bool has_state() override { return save_backup::known_newest(vc_backup); }
     void state_date(int out[6]) override { memcpy(out, vc_backup, sizeof vc_backup); }
     void save_state() override { save_backup::requests.request(save_backup::Action::Export); }
     void restore_state() override {  // staged for the next start, which comes as the menu closes
@@ -5184,8 +5180,10 @@ static bool vc_open() {
 }
 
 // A .tex (vcmenu.py: 'VCT1', then big-endian width, height, format, stored width and height, bytes; the rows top first) as a texture:
-// BC1 and BC3 as their blocks, two bytes a pixel as red and green read as luminance and alpha, four as RGBA
-static bool vc_texture(const std::vector<u8> &b, GX2Texture &t) {
+// BC1 and BC3 as their blocks, two bytes a pixel as red and green read as luminance and alpha, four as RGBA. The rows go into a linear
+// surface, which the GPU copies into the texture in the tiled layout a Wii U's textures have (GX2CopySurface): a console stopped at the
+// menu's first look where Cemu had drawn it from linear ones (Senne, 2026-11-30). linear: what's to be freed once the copies are done.
+static bool vc_texture(const std::vector<u8> &b, GX2Texture &t, std::vector<void *> &linear) {
     if (b.size() < 28 || memcmp(b.data(), "VCT1", 4)) return false;
     u32 v[6];
     for (int i = 0; i < 6; i++) v[i] = (u32)b[4 + i * 4] << 24 | (u32)b[5 + i * 4] << 16 | (u32)b[6 + i * 4] << 8 | b[7 + i * 4];
@@ -5211,13 +5209,24 @@ static bool vc_texture(const std::vector<u8> &b, GX2Texture &t) {
     default: return false;
     }
     if ((size_t)row_bytes * rows != size) return false;
+    GX2Surface lin = s;  // the rows as they come
+    GX2CalcSurfaceSizeAndAlignment(&lin);
+    lin.image = memalign(lin.alignment, lin.imageSize);
+    if (!lin.image) return false;
+    for (u32 y = 0; y < rows; y++) memcpy((u8 *)lin.image + (size_t)y * lin.pitch * unit, &b[28 + (size_t)y * row_bytes], row_bytes);
+    DCFlushRange(lin.image, lin.imageSize);
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, lin.image, lin.imageSize);
+    s.tileMode = GX2_TILE_MODE_DEFAULT;  // the texture, tiled
     GX2CalcSurfaceSizeAndAlignment(&s);
     GX2InitTextureRegs(&t);
     s.image = memalign(s.alignment, s.imageSize);
-    if (!s.image) return false;
-    for (u32 y = 0; y < rows; y++) memcpy((u8 *)s.image + (size_t)y * s.pitch * unit, &b[28 + (size_t)y * row_bytes], row_bytes);
-    DCFlushRange(s.image, s.imageSize);
+    if (!s.image) {
+        free(lin.image);
+        return false;
+    }
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, s.image, s.imageSize);
+    GX2CopySurface(&lin, 0, 0, &s, 0, 0);
+    linear.push_back(lin.image);
     return true;
 }
 
@@ -5226,18 +5235,26 @@ static bool vc_make_textures() {
     vc_textures_tried = true;
     const OSTime t0 = OSGetSystemTime();
     std::vector<GX2Texture> made(vc_scene->textures.size());
+    std::vector<void *> linear;
     size_t bytes = 0;
-    for (size_t i = 0; i < made.size(); i++) {
+    bool ok = true;
+    for (size_t i = 0; i < made.size() && ok; i++) {
         wiiu::romfs_begin();
         const std::vector<u8> b = read_whole(("fs:/vol/content/vcmenu/" + vc_scene->textures[i].file).c_str(), 0);
         wiiu::romfs_end();
         bytes += b.size();
-        if (!vc_texture(b, made[i])) {
-            LOG("[vcmenu] %s couldn't be made a texture\n", vc_scene->textures[i].file.c_str());
-            for (auto &t : made)
-                if (t.surface.image) free(t.surface.image);
-            return false;
-        }
+        ok = vc_texture(b, made[i], linear);
+        if (!ok) LOG("[vcmenu] %s couldn't be made a texture\n", vc_scene->textures[i].file.c_str());
+    }
+    // the copies done, the linear rows go
+    restore_context();
+    state_lost = true;
+    draw_done();
+    for (void *p : linear) free(p);
+    if (!ok) {
+        for (auto &t : made)
+            if (t.surface.image) free(t.surface.image);
+        return false;
     }
     vc_tex = std::move(made);
     LOG("[vcmenu] %u pictures, %u KB, in %u ms\n", (u32)vc_tex.size(), (u32)(bytes >> 10), (u32)OSTicksToMilliseconds(OSGetSystemTime() - t0));
@@ -5292,9 +5309,14 @@ static void draw_menu() {
         } else {
             vcmenu::Input in = vc_input;
             if (vc_press_frames) in.buttons |= vc_pressed, vc_press_frames = vc_press_frames - 1;
+            static int told;  // each step of the first look, as it's reached: where a console that stops here stopped
+            if (told == 0) told = 1, LOG("[vcmenu] first look: the scripts' update\n");
             vc_scene->update(1.0f / 60, in);
+            if (told == 1) told = 2, LOG("[vcmenu] first look: drawing on the GamePad\n");
             draw_vcmenu_on(drc_cb, true);
+            if (told == 2) told = 3, LOG("[vcmenu] first look: drawing on the TV\n");
             draw_vcmenu_on(tv_cb, false);
+            if (told == 3) told = 4, LOG("[vcmenu] first look: drawn\n");
         }
         if (vc_closed) {
             if (vc_relaunch) menu_reset = true;

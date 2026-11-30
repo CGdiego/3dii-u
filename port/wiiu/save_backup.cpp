@@ -1,6 +1,8 @@
 // Checkpoint transports raw save files; pairing metadata stays outside those files.
 #include "save_backup.h"
 #include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -483,6 +485,19 @@ bool newest_backup(int when[6]) {
         if (backup_name(name) && name > newest) newest = name;
     }
     return !newest.empty() && sscanf(newest.c_str(), "%4d%2d%2d-%2d%2d%2d", &when[0], &when[1], &when[2], &when[3], &when[4], &when[5]) == 6;
+}
+static int newest_when[6];
+static std::atomic<bool> newest_there;
+void note_newest() {
+    int when[6];
+    const bool there = newest_backup(when);
+    if (there) memcpy(newest_when, when, sizeof when);
+    newest_there = there;
+}
+bool known_newest(int when[6]) {
+    if (!newest_there) return false;
+    memcpy(when, newest_when, sizeof newest_when);
+    return true;
 }
 Restore take_staged_restore(std::string &message) {
     const auto c = current();

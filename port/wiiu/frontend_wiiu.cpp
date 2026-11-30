@@ -746,6 +746,11 @@ static int card_thread(int, void *) {
             LOG("[save backup] %s: %s\n", ok ? "done" : "not completed", message.c_str());
             wiiu::save_backup::requests.complete(message);
         }
+        if (pass == 1 || backup == wiiu::save_backup::Action::Export) {  // the newest backup's date, for the DS Virtual Console menu (which draws, so never reads the card)
+            wiiu::fs_begin(0xC011);
+            wiiu::save_backup::note_newest();
+            wiiu::fs_end();
+        }
         if (want_hang_dump) {
             const u32 seconds = want_hang_dump - 1;
             want_hang_dump = 0;
