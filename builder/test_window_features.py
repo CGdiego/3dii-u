@@ -121,6 +121,33 @@ try:
     state.resetGameOptions()
     assert '0004000000033500' not in state.st['extras'] and not state.hasMod
     state.game = None
+    # how the window is drawn: a mode whose last start drew nothing gives way to the next, once; the first frame keeps it
+    st = {'graphics': 'auto', 'graphics_pending': 'auto'}
+    assert gui.starting_mode(st)['graphics'] == 'opengl' and st['graphics_pending'] == 'opengl'
+    assert gui.starting_mode(st)['graphics'] == 'software'
+    assert gui.starting_mode(st)['graphics'] == 'software', 'past the last mode'
+    st = {'graphics': 'opengl'}
+    assert gui.starting_mode(st)['graphics'] == 'opengl' and st['graphics_pending'] == 'opengl', 'a mode that drew was moved on'
+    kept = dict(os.environ)
+    try:
+        for k in gui.GRAPHICS_ENV:
+            os.environ.pop(k, None)
+        os.environ['QSG_RHI_BACKEND'] = 'd3d12'  # set by hand: left as it is
+        assert gui.graphics({'graphics': 'software'}) == 'software'
+        assert os.environ['QT_QUICK_BACKEND'] == 'software' and os.environ['QSG_RENDER_LOOP'] == 'basic' and os.environ['QSG_RHI_BACKEND'] == 'd3d12'
+        assert 'QSG_RHI_BACKEND' not in gui.set_by_us and 'QT_QUICK_BACKEND' not in gui.restart_env()
+    finally:
+        os.environ.clear()
+        os.environ.update(kept)
+        gui.set_by_us.clear()
+    state.setGraphics('software')
+    assert json.load(open(settings))['graphics'] == 'software' and state.graphicsPending == 'software'
+    state.setGraphics('nonsense')
+    assert json.load(open(settings))['graphics'] == 'software'
+    state.setLite(True)
+    assert state.liteGraphics and json.load(open(settings))['lite'] is True
+    gui.log('a line for the test, from C:' + os.sep + 'nowhere')
+    assert 'a line for the test' in open(gui.log_path(), encoding='utf-8').read()
     print('window features ok')
 finally:
     shutil.rmtree(base, ignore_errors=True)
