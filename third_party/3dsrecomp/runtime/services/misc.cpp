@@ -411,6 +411,30 @@ struct Boss : Service {
 struct Mic : Service {
     using Service::Service;
     static constexpr u64 tick_period = 10000000;
+#ifdef RECOMP_RESUMABLE
+    bool persistent_supported() const override { return true; }
+    bool capture(checkpoint::Image &im) override {
+        // Host microphone input stays live. Rewind the guest buffer/cursor and
+        // its saved timeout, then reopen/close the host stream to match it.
+        // Do not copy a native microphone handle or enqueue a second tick.
+        bool saved_sampling = sampling;
+        if (im.archive) im.archive->io(saved_sampling);
+        im.restore.push_back([this, saved_sampling] {
+            // Microphone input is live host state. An already-running stream
+            // does not need teardown/reinitialization when rewinding the game.
+            if (sampling && !saved_sampling) mic_host_stop();
+            else if (!sampling && saved_sampling) mic_host_start();
+        });
+        im.take(buf_full); im.take(mem);
+        im.take(next_tick); im.take(start); im.take(end); im.take(pos); im.take(rate); im.take(generation);
+        im.take(encoding); im.take(gain); im.take(power); im.take(clamp);
+        im.take(loop); im.take(sampling);
+        return true;
+    }
+#endif
+#ifdef RECOMP_RESUMABLE
+    void persistent_timeout(u64 g, u32) override { tick(static_cast<u32>(g)); }
+#endif
     std::shared_ptr<Event> buf_full = make_event(ONESHOT, "mic");
     std::shared_ptr<SharedMem> mem;
     u64 next_tick = 0;
@@ -556,6 +580,26 @@ void hid_extra_pad_live(u32 buttons) {
 // Keep queue accounting private: shared memory belongs to the guest and cannot supply trusted write offsets.
 struct Ir : Service {
     using Service::Service;
+#ifdef RECOMP_RESUMABLE
+    bool persistent_supported() const override { return true; }
+    bool capture(checkpoint::Image &im) override {
+        // Avoid copying this resource-owning service: its destructor adjusts
+        // the global count used to detect a connected Circle Pad Pro.
+        im.take(conn); im.take(recv); im.take(send); im.take(mem);
+        im.take(shared_size); im.take(packets_max); im.take(data_max);
+        im.take(first); im.take(next); im.take(used); im.take(head); im.take(lengths);
+        im.take(period_ms); im.take(generation);
+        bool saved_connected = connected;
+        if (im.archive) im.archive->io(saved_connected);
+        im.restore.push_back([this, saved_connected] { connection(saved_connected); });
+        // The kernel snapshot already owns the matching poll timeout. Physical
+        // stick/button input remains live; do not create a duplicate poll.
+        return true;
+    }
+#endif
+#ifdef RECOMP_RESUMABLE
+    void persistent_timeout(u64 g, u32) override { poll(static_cast<u32>(g)); }
+#endif
     std::shared_ptr<Event> conn = make_event(ONESHOT, "ir conn");
     std::shared_ptr<Event> recv = make_event(ONESHOT, "ir recv");
     std::shared_ptr<Event> send = make_event(ONESHOT, "ir send");
@@ -1230,3 +1274,16 @@ std::shared_ptr<SharedMem> load_shared_font() {
 }
 
 }  // namespace kernel
+
+#ifdef RECOMP_RESUMABLE
+namespace kernel {
+u32 persistent_sharedmem_callback(const SharedMem &sm) {
+    return !sm.on_move ? 0 : sm.on_move == relocate_shared_font ? 1 : 0xffffffffu;
+}
+bool persistent_sharedmem_callback(SharedMem &sm, u32 kind) {
+    if (kind > 1) return false;
+    sm.on_move = kind ? relocate_shared_font : nullptr;
+    return true;
+}
+}
+#endif

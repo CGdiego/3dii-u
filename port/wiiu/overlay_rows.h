@@ -2,11 +2,11 @@
 
 namespace wiiu::overlay {
 struct Rows {
-    int smooth, network, backup, restore, restart, quit;
+    int smooth, states, network, backup, restore, restart, quit;
 
-    constexpr Rows(bool cap, bool modern, bool reload)
+    constexpr Rows(bool cap, bool resumable, bool modern, bool reload)
         : smooth(modern ? (cap ? 9 : 8) : -1),
-          network((cap ? 9 : 8) + modern),
+          states((cap ? 9 : 8) + modern), network(states + 2 * resumable),
           backup(modern ? network + 1 : -1),
           restore(modern ? network + 2 : -1),
           restart(modern && reload ? network + 3 : -1),

@@ -20,6 +20,9 @@ namespace kernel {
 namespace {
 
 struct Dma {
+#ifdef RECOMP_RESUMABLE
+    void state_fields(checkpoint::Archive &a) { a.fields(addr, size, unit, gap); }
+#endif
     u32 addr = 0, size = 0, unit = 0, gap = 0;
 };
 

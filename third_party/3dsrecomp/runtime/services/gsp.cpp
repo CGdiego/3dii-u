@@ -174,6 +174,7 @@ static void no_gpu_timeout() {
 
 void gsp_frame_boundary();
 void gsp_vblank() {
+    checkpoint::Scope state_lock(checkpoint::gate());
     gsp_frame_boundary();
     Lock lk(kmutex);
     no_gpu_timeout();
@@ -572,5 +573,18 @@ void register_gsp() {
 }
 
 
+#ifdef RECOMP_RESUMABLE
+void persistent_gsp_irq(u32 id) { signal_irq(static_cast<Irq>(id)); }
+void checkpoint_gsp(checkpoint::Image &im) {
+    im.take(gsp.shm); im.take(gsp.rights_thread); im.take(gsp.next_thread);
+    for (auto &event : gsp.irq_event) im.take(event);
+    im.memory(gsp.registered, sizeof gsp.registered);
+    im.memory(gsp.fb, sizeof gsp.fb); im.memory(gsp.lcd, sizeof gsp.lcd);
+    im.take(gsp.queue); im.take(gsp.busy);
+    im.memory(swap_count, sizeof swap_count); im.memory(swap_requests, sizeof swap_requests);
+    im.take(vblank_count); im.take(swapped);
+    if (!im.archive) capture_object(im, gsp.shm);
+}
+#endif
 
 }  // namespace kernel

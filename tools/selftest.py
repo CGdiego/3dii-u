@@ -262,6 +262,9 @@ def main():
     py = sys.executable
     checks = {
         'save backups': save_backups(),
+        'experimental save states': [[py, ROOT + '/tools/test_' + name + '.py'] for name in (
+            'checkpoint_scheduler', 'checkpoint_surface_lifetime', 'checkpoint_transaction',
+            'state_archive', 'recomp_resumable', 'state_overlay_scanout')],
         'Wii U guest stack reuse': [[py, ROOT + '/tools/test_guest_host_cache.py']],
         'save scheduling and cache': [[py, ROOT + '/tools/test_fs_save.py']],
         'shader compiler recipe': [[py, ROOT + '/tools/test_cafeglsl_recipe.py']],

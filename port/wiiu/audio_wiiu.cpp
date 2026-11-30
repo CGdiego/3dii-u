@@ -150,6 +150,14 @@ void menu_click() {
     AXSetVoiceState(click_voice, AX_VOICE_STATE_PLAYING);
     AXVoiceEnd(click_voice);
 }
+#ifdef RECOMP_RESUMABLE
+void checkpoint_clear_output() {
+    for (int c = 0; c < 2; c++) if (ring[c]) {
+        memset(ring[c], 0, RING * 2); DCFlushRange(ring[c], RING * 2);
+    }
+    write_pos = playing ? (play_pos() + CUSHION) % RING : CUSHION;
+}
+#endif
 
 // silence while the HOME Menu is up: the voices would otherwise repeat what's in the ring
 void pause(bool on) {

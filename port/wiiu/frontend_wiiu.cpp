@@ -59,6 +59,7 @@
 #include "wiiu.h"
 #include "physical_file.h"
 #include "shader_compile.h"
+#include "checkpoint.h"
 
 static const char *const CONTENT_DIR = "fs:/vol/content";
 void rt_log_sync();
@@ -340,9 +341,13 @@ static int gpu_thread(int, void *) {
         const bool timed = perf_trace || av_timing.load(std::memory_order_relaxed);
         const OSTime t0 = (kMeasure || timed) ? OSGetSystemTime() : 0;
         {
+            checkpoint::Scope state_lock(checkpoint::gate());
             kernel::gsp_process_gx();
             if (!gpu_pause) wiiu::gfx_pump(waited && done == kernel::gx_stats.cmdlists + kernel::gx_stats.transfers);
         }
+#ifdef RECOMP_RESUMABLE
+        checkpoint::pump(); // never upgrade a reader into an exclusive capture
+#endif
         if (kMeasure || timed) wiiu::gfx_note_busy((u32)OSTicksToMicroseconds(OSGetSystemTime() - t0));
         if (timed) report_gpu_timing(t0);
         if (cpu_summary && av_timing.load(std::memory_order_relaxed)) {
@@ -875,6 +880,7 @@ static std::string log_path() {
 static int card_thread(int, void *) {
     for (u32 pass = 1;; pass++) {
         OSSleepTicks(OSMillisecondsToTicks(200));
+        checkpoint::Scope state_lock(checkpoint::gate());
         wiiu::gfx_report_draw_trace();
         const auto backup = wiiu::save_backup::requests.take();
         if (backup != wiiu::save_backup::Action::None) {
@@ -1213,6 +1219,9 @@ void frontend_run() {
     // 2 s, as the sound does, and the game closes either way; GX2 then goes with the process, as when HOME gives up on it (on_release).
     for (int i = 0; i < 1000 && !gpu_done; i++) OSSleepTicks(OSMillisecondsToTicks(2));
     if (gpu_done) OSJoinThread(gpu, nullptr);
+#ifdef RECOMP_RESUMABLE
+    checkpoint::finish_pending_write();
+#endif
     // The sound system is always shut down before the game goes: left running, its voices play from memory the system is about to take back, and
     // the Wii U Menu hangs as it starts (testers' NSMB2 and 3D Land, 2026-11-09). The audio thread used to get 100 ms to stop, and a late one
     // meant no shutdown at all, with nothing logged. A busy game's can be late, so it gets 2 s, and the shutdown happens either way.
@@ -1330,6 +1339,16 @@ int main(int argc, char **argv) {
     stage("loading game content");
     load_game(CONTENT_DIR);
     stage("game loaded");
+#ifdef RECOMP_RESUMABLE
+    checkpoint::initialize_persistent();
+#endif
+#ifdef RECOMP_RESUMABLE
+    if (FILE *state_check = fopen("fs:/vol/content/state-heap-check", "rb")) {
+        fclose(state_check);
+        checkpoint::set_heap_checks(true);
+        OSReport("[state-heap] phased mapped-heap validation enabled\n");
+    }
+#endif
     recovery_prepare();
     spawn(recovery_thread, -1, 12, 128 << 10, "safety guard");
     std::filesystem::create_directories(kernel::save_root(), no_save);

@@ -149,7 +149,7 @@ class RelativeCallbacks(unittest.TestCase):
 
     def test_executable_fallthrough_faults_or_continues_in_each_mode(self):
         for width, word in ((4, 0xE1A00000), (2, 0x2000)):
-            for mode in ('safe', 'abi', 'mixed'):
+            for mode in ('safe', 'abi', 'mixed', 'resumable'):
                 for adjacent in (False, True):
                     with self.subTest(width=width, mode=mode, adjacent=adjacent):
                         th = int(width == 2)
@@ -168,6 +168,7 @@ class RelativeCallbacks(unittest.TestCase):
                         self.assertEqual(set(an.discover()), {img.entry, *img.extra_entries})
                         emitter = gen.Emitter(an, None)
                         emitter.abi = mode in ('abi', 'mixed')
+                        emitter.resumable = mode == 'resumable'
                         if mode == 'mixed':
                             emitter.safe_ranges = [(BASE, BASE + width)]
                         rendered = emitter.emit_function(img.entry)
@@ -176,6 +177,9 @@ class RelativeCallbacks(unittest.TestCase):
                         if not adjacent:
                             self.assertIn(fault, rendered)
                             self.assertNotIn(callee, rendered)
+                        elif emitter.resumable:
+                            self.assertIn(f'c->pc = 0x{next_pc:x}u; return;', rendered)
+                            self.assertNotIn(fault, rendered)
                         else:
                             self.assertIn(callee, rendered)
                             self.assertNotIn(fault, rendered)

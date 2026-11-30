@@ -12,6 +12,9 @@ namespace kernel {
 
 static std::map<std::string, std::shared_ptr<Service>> services;
 static std::map<std::string, std::shared_ptr<Service>> ports;
+#ifdef RECOMP_RESUMABLE
+static std::map<Service *, u64> checkpoint_calls;
+#endif
 
 int IPC::handles(int pos, std::initializer_list<ObjPtr> objs, bool move) {
     set(pos++, (((u32)objs.size() - 1) << 26) | (move ? 0x10 : 0));
@@ -74,6 +77,9 @@ u32 service_request(std::shared_ptr<Session> s, Thread *t, Lock &lk) {
     }
     t->in_service = s->service->name.c_str();
     t->in_cmd = cmd;
+#ifdef RECOMP_RESUMABLE
+    ++checkpoint_calls[s->service.get()];
+#endif
 #ifdef __WIIU__
     const auto &service_name = s->service->name;
     static std::map<std::pair<std::string, u32>, u32> wireless_counts;
@@ -213,5 +219,42 @@ void init_services() {
 }
 
 
+#ifdef RECOMP_RESUMABLE
+void checkpoint_services(checkpoint::Image &im) {
+    if (im.archive) {
+        std::vector<std::shared_ptr<Service>> selected;
+        if (!im.archive->reading) {
+            for (auto &[name, service] : services) {
+                if (service->persistent_supported()) selected.push_back(service);
+                else if (checkpoint_calls[service.get()]) im.archive->fail("an unsupported service was used before saving");
+            }
+        }
+        im.archive->io(selected);
+        if (!im.archive->ok) im.ok = false;
+        return;
+    }
+    for (auto &[name, service] : services) {
+        if (!im.objects.insert(service.get()).second) continue;
+        if (!service->capture(im)) {
+            const auto calls = checkpoint_calls[service.get()];
+            im.validate.push_back([service, calls] {
+                if (checkpoint_calls[service.get()] == calls) return true;
+                LOG("[state] validation failed: unsupported service %s changed (%llu -> %llu)\n", service->name.c_str(), (unsigned long long)calls, (unsigned long long)checkpoint_calls[service.get()]);
+                return false;
+            });
+        }
+    }
+}
+#endif
 
 }  // namespace kernel
+
+#ifdef RECOMP_RESUMABLE
+namespace kernel {
+std::shared_ptr<Service> persistent_service(const std::string &name) {
+    if (auto s = find_service(name)) return s;
+    if (auto s = find_port(name)) return s;
+    return persistent_file_service(name);
+}
+}
+#endif

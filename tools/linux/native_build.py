@@ -85,9 +85,18 @@ def main():
     ap.add_argument("--sdk-alias", type=Path)
     ap.add_argument("--tools-dir", type=Path)
     ap.add_argument("--jobs", type=int, default=min(3, os.cpu_count() or 1))
+    ap.add_argument("--resumable", action="store_true", help="alias for --execution-mode resumable")
+    ap.add_argument("--execution-mode", choices=("auto", "classic", "resumable"), default="auto",
+                    help="classic disables checkpoint execution for controlled comparisons; keep separate work/output folders")
     ap.add_argument("--opt", choices=("-O0", "-O1", "-O2", "-Os"), help="explicit game-code optimization for matched benchmarks")
     a = ap.parse_args()
+    if a.resumable and a.execution_mode == "classic": ap.error("--resumable conflicts with classic execution")
+    if a.resumable: a.execution_mode = "resumable"
+    a.resumable = a.execution_mode == "resumable"
     if a.jobs < 1: ap.error("--jobs must be positive")
+    if a.resumable and a.command != 'code': ap.error('--resumable applies only to code')
+    if a.resumable and a.work == ROOT / 'build_native':
+        a.work = ROOT / 'build_native_resumable'
     b = load_builder(a.work, a.compiler)
     if a.command == "selftest":
         sys.path.insert(0, str(ROOT / "tools"))
@@ -132,12 +141,15 @@ def main():
     finally:
         if previous is None: os.environ.pop("THREEDII_SESSION_STATES", None)
         else: os.environ["THREEDII_SESSION_STATES"] = previous
+    if a.resumable:
+        game.gen, game.mode, game.opt, game.safe_ranges = 'gen_resumable', 'resumable', ['-O1'], []
         game.gen_dir = game.dir + '/' + game.gen
     game.out = str(a.output.resolve()); game.rpx = game.out + "/" + game.name + ".rpx"; game.nm = game.out + "/game.nm"; game.shaders = game.out + "/shaders"
-    args = SimpleNamespace(jobs=a.jobs, force=False, extra_flags=None, only=None, opt=a.opt, link_flags=None)
+    args = SimpleNamespace(jobs=a.jobs, force=False, extra_flags='-DRECOMP_RESUMABLE' if a.resumable else None, only=None, opt=a.opt, link_flags=None)
     if a.command == "code":
         b.build_code(game, args)
         manifest = {"game": game.name, "execution_mode": game.mode,
+                    "checkpoint_runtime": game.mode == "resumable",
                     "optimization": shlex.split(a.opt) if a.opt else game.opt or b.GAME_OPT,
                     "code_sha256": hashlib.sha256((a.game_dir / "code.bin").read_bytes()).hexdigest(),
                     "rpx_sha256": hashlib.sha256(Path(game.rpx).read_bytes()).hexdigest()}
