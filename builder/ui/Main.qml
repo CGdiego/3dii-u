@@ -117,8 +117,6 @@ ApplicationWindow {
             id: grad
             anchors.fill: parent
             radius: parent.radius
-            visible: false
-            layer.enabled: true
             gradient: Gradient {
                 orientation: Gradient.Horizontal
                 GradientStop { position: 0; color: pal.ring1 }
@@ -133,10 +131,10 @@ ApplicationWindow {
             color: "transparent"
             border.width: 3
             border.color: "white"
-            visible: false
-            layer.enabled: true
         }
-        MultiEffect { anchors.fill: parent; source: grad; maskEnabled: true; maskSource: edge; maskThresholdMin: 0.5; maskSpreadAtMin: 0.2 }
+        ShaderEffectSource { id: gradTex; anchors.fill: parent; sourceItem: grad; hideSource: true; live: true; visible: false }
+        ShaderEffectSource { id: edgeTex; anchors.fill: parent; sourceItem: edge; hideSource: true; live: true; visible: false }
+        MultiEffect { anchors.fill: parent; source: gradTex; maskEnabled: true; maskSource: edgeTex; maskThresholdMin: 0.5; maskSpreadAtMin: 0.2 }
         }
     }
 
@@ -283,9 +281,20 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap; verticalAlignment: Text.AlignBottom; elide: Text.ElideRight
             }
         }
-        Image { id: img; anchors.fill: parent; source: ri.source; fillMode: Image.PreserveAspectCrop; smooth: true; mipmap: true; visible: win.lite; asynchronous: true }
-        Rectangle { id: mask; anchors.fill: parent; radius: ri.radius; visible: false; layer.enabled: !win.lite }
-        MultiEffect { anchors.fill: parent; source: img; maskEnabled: true; maskSource: mask; maskThresholdMin: 0.5; maskSpreadAtMin: 0.2; visible: !win.lite && img.status === Image.Ready }
+        Image {
+            id: img
+            anchors.fill: parent
+            source: ri.source
+            fillMode: Image.PreserveAspectCrop; smooth: true; mipmap: true; asynchronous: true
+            // a picture that can't be read is said in window.log (gui.start_logging), with the start of its address
+            onStatusChanged: if (status === Image.Error) console.warn("picture could not be shown: " + String(source).slice(0, 80))
+        }
+        // The rounded corners: the picture and a rounded shape, each through a ShaderEffectSource that hides it and is redrawn as it changes.
+        // Hidden layered items (visible: false) were used before, and the pictures went blank after a while on a tester's PC (2026-11-30).
+        Rectangle { id: mask; anchors.fill: parent; radius: ri.radius; color: "white" }
+        ShaderEffectSource { id: imgTex; anchors.fill: parent; sourceItem: img; hideSource: !win.lite; live: true; visible: false }
+        ShaderEffectSource { id: maskTex; anchors.fill: parent; sourceItem: mask; hideSource: true; live: true; visible: false }
+        MultiEffect { anchors.fill: parent; source: imgTex; maskEnabled: true; maskSource: maskTex; maskThresholdMin: 0.5; maskSpreadAtMin: 0.2; visible: !win.lite && img.status === Image.Ready }
     }
 
     // a page: a scrolling column, centred and at most 1160 wide
