@@ -504,6 +504,53 @@ def graphics(st):
     return mode
 
 
+# Qt's Windows plugin (qwindows.dll, Qt 6.12) asks mscms.dll for each screen's colour profile. Wine and Proton have those four functions as
+# stubs that end the process when called, so the Builder never opened under Steam Proton with Qt 6.12. Under Wine only, they are made to
+# answer "no profile" before Qt starts: Qt then takes sRGB, as a real Windows without a profile gives it. On Windows nothing is touched.
+WINE_COLOR_FUNCTIONS = ('GetColorProfileFromHandle', 'CloseColorProfile', 'WcsCreateIccProfile', 'OpenColorProfileW')
+
+
+def under_wine():
+    if not WIN:
+        return False
+    import ctypes
+    try:
+        return hasattr(ctypes.WinDLL('ntdll'), 'wine_get_version')
+    except (OSError, AttributeError):
+        return False
+
+
+def quiet_wine_color_profiles():
+    """Under Wine: each of mscms.dll's WINE_COLOR_FUNCTIONS answers 0 (no profile, failure) instead of aborting. The names patched."""
+    if not under_wine():
+        return []
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetProcAddress.restype = ctypes.c_void_p
+    kernel.GetProcAddress.argtypes = [wintypes.HMODULE, ctypes.c_char_p]
+    kernel.VirtualProtect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    kernel.FlushInstructionCache.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_size_t]
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    try:
+        mscms = ctypes.WinDLL('mscms')  # the same module Qt's plugin links when it loads
+    except OSError:
+        return []
+    answer = b'\x31\xc0\xc3' if ctypes.sizeof(ctypes.c_void_p) == 8 else b'\x31\xc0\xc2\x08\x00'  # xor eax,eax; ret
+    patched = []
+    for name in WINE_COLOR_FUNCTIONS:
+        address = kernel.GetProcAddress(mscms._handle, name.encode())
+        if not address:
+            continue
+        old = wintypes.DWORD()
+        if kernel.VirtualProtect(address, len(answer), 0x40, ctypes.byref(old)):  # PAGE_EXECUTE_READWRITE
+            ctypes.memmove(address, answer, len(answer))
+            kernel.VirtualProtect(address, len(answer), old.value, ctypes.byref(old))
+            kernel.FlushInstructionCache(kernel.GetCurrentProcess(), address, len(answer))
+            patched.append(name)
+    return patched
+
+
 def starting_mode(st):
     """The settings for this start: a mode whose last start never drew its window (closed by hand, or it crashed) gives way to the next one,
     and this start is marked as not drawn yet (App.windowShown clears it). Saved; returned."""
@@ -2738,9 +2785,12 @@ def place(win):
 def create(argv=None):
     """the application, its window and the App behind it, not yet running"""
     mode = graphics(starting_mode(load_settings()))
+    quieted = quiet_wine_color_profiles()  # before QApplication: its screens are read as it starts
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     qt = QApplication(argv or sys.argv)
     start_logging(qt, mode)
+    if quieted:
+        log('under Wine: colour profiles answered as none (' + ', '.join(quieted) + ')')
     qt.setApplicationName(APP)
     qt.setWindowIcon(QIcon(QPixmap.fromImage(draw_icon(256))))
     if WIN:

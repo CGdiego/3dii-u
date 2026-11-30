@@ -30,6 +30,9 @@ ENGINE_DIRS = ('third_party/3ds-link', 'tools', 'phase0/tools', 'phase0/title_co
                'third_party/cafeglsl_fallback/windows-x86_64', 'third_party/nlohmann', 'third_party/system_archives', 'toolchain/network_ppc', 'third_party/stb', 'third_party/cafeglsl_ppc/cafeglsl-1.0.0-rc1-wiiu-ppc', 'toolchain/aac_ppc')
 ENGINE_FILES = ('builder/multiplayer-defaults.json', 'third_party/cafeglsl/glslcompiler.exe', 'third_party/cafeglsl/libwinpthread-1.dll', 'third_party/cafeglsl/zlib1.dll',
                 'third_party/3dsrecomp/LICENSE')
+# Qt 6.12: Qt 6.11.3 left some Windows PCs' windows white and "Not Responding" (a tester's RX 580, 2026-11-30); 6.12 opens there, and
+# its colour-profile calls that abort under Steam Proton are answered by gui.quiet_wine_color_profiles. requirements-windows.txt says the same.
+WINDOWS_QT = '6.12.0'
 WORK = os.path.join(HERE, 'build_app')  # PyInstaller's own work folder, gone afterwards
 NAME = '3Dii U Builder'
 # what the build's scripts import that the window's code doesn't (they're run from the repository by path, so PyInstaller can't see them)
@@ -257,8 +260,8 @@ def archive_app(name):
 
 def main():
     import PySide6
-    if sys.platform == 'win32' and PySide6.__version__ != '6.11.3':
-        sys.exit('Windows packages require the Proton-tested Qt 6.11.3 runtime. '
+    if sys.platform == 'win32' and PySide6.__version__ != WINDOWS_QT:
+        sys.exit(f'Windows packages require the Qt {WINDOWS_QT} runtime they were tested with. '
                  'Run: python -m pip install -r builder/requirements-windows.txt')
     import PyInstaller.__main__
     import gui

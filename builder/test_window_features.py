@@ -148,6 +148,27 @@ try:
     assert state.liteGraphics and json.load(open(settings))['lite'] is True
     gui.log('a line for the test, from C:' + os.sep + 'nowhere')
     assert 'a line for the test' in open(gui.log_path(), encoding='utf-8').read()
+    # Qt 6.12 under Wine: its colour-profile calls answer "no profile". On Windows nothing is touched; under Wine (faked here, in this process
+    # alone) each of the four functions Qt's plugin imports starts with xor eax,eax; ret
+    assert gui.quiet_wine_color_profiles() == [] or gui.under_wine(), 'Windows had its colour-profile functions changed'
+    if gui.WIN and not gui.under_wine():
+        import ctypes
+        real = gui.under_wine
+        gui.under_wine = lambda: True
+        try:
+            done = gui.quiet_wine_color_profiles()
+        finally:
+            gui.under_wine = real
+        assert sorted(done) == sorted(gui.WINE_COLOR_FUNCTIONS), done
+        mscms = ctypes.WinDLL('mscms')
+        f = mscms.WcsCreateIccProfile
+        f.restype, f.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_uint32]
+        assert f(None, 0) in (None, 0), 'a patched function answered something'
+        k = ctypes.WinDLL('kernel32')
+        k.GetProcAddress.restype = ctypes.c_void_p
+        k.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        address = k.GetProcAddress(mscms._handle, b'OpenColorProfileW')
+        assert ctypes.string_at(address, 3) == bytes((0x31, 0xC0, 0xC3))
     print('window features ok')
 finally:
     shutil.rmtree(base, ignore_errors=True)
