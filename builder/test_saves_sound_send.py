@@ -185,6 +185,7 @@ try:
         tree = {'/fs/vol/external01': None, '/fs/vol/external01/install/Old': None, '/fs/vol/external01/install/Old/x': b'old'}
         blocked_renames = set()
         fail_transfer = False
+        unlisted = set()
 
         def __init__(self, timeout=None):
             self.at = '/'
@@ -217,16 +218,20 @@ try:
             if path not in self.tree:
                 raise ftplib.error_perm('550 no')
             for p, v in list(self.tree.items()):
-                if os.path.dirname(p) == path and p != path:
+                if os.path.dirname(p) == path and p != path and p not in self.unlisted:
                     yield os.path.basename(p), {'type': 'dir' if v is None else 'file'}
 
         def delete(self, path):
             del self.tree[path]
 
         def rmd(self, path):
+            if any(p.startswith(path + '/') for p in self.tree):
+                raise ftplib.error_perm('550 Directory not empty')
             del self.tree[path]
 
         def rename(self, a, b):
+            if b in self.tree and any(p.startswith(b + '/') for p in self.tree):
+                raise ftplib.error_perm('550 Directory not empty')
             if (a, b) in self.blocked_renames or a not in self.tree or b in self.tree:
                 raise ftplib.error_perm('550 rename failed')
             for p in sorted(list(self.tree), key=len):
@@ -279,6 +284,26 @@ try:
     assert where == '/fs/vol/external01/install/Old' and seen[-1] == 100
     assert FakeFTP.tree[where + '/code/app.rpx'] == b'rpx' * 100 and FakeFTP.tree[where + '/title.tik'] == b'tik'
     assert where + '/x' not in FakeFTP.tree and part not in FakeFTP.tree and previous not in FakeFTP.tree
+    # A server can list a retry folder as empty and still reject removing it.
+    FakeFTP.tree.update({previous: None, previous + '/hidden': b'prior',
+                         '/fs/vol/external01/install/unrelated': b'keep'})
+    FakeFTP.unlisted = {previous + '/hidden'}
+    FakeFTP.blocked_renames = {(part, final)}
+    try:
+        wiiu_ftp.send(wup, '10.0.0.2')
+        raise AssertionError('a failed publish reported success')
+    except wiiu_ftp.SendError:
+        assert FakeFTP.tree[final + '/title.tik'] == b'tik'
+        assert FakeFTP.tree['/fs/vol/external01/install/unrelated'] == b'keep'
+        assert {v for name, v in FakeFTP.tree.items() if '.stale-' in name and v} == {b'prior'}
+        assert previous not in FakeFTP.tree
+    FakeFTP.blocked_renames.clear()
+    FakeFTP.tree[part + '/hidden'] = b'partial'
+    FakeFTP.unlisted.add(part + '/hidden')
+    assert wiiu_ftp.send(wup, '10.0.0.2') == final
+    assert part not in FakeFTP.tree and previous not in FakeFTP.tree
+    assert {v for name, v in FakeFTP.tree.items() if '.stale-' in name and v} == {b'partial', b'prior'}
+
     assert wiiu_ftp.check('10.0.0.2').startswith('The Wii U answers')
     try:
         wiiu_ftp.send(wup, 'nowhere')

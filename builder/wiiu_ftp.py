@@ -4,6 +4,7 @@ card's install folder, where WUP Installer GX2 finds it, and a copy there alread
 import ftplib
 import os
 import posixpath
+from uuid import uuid4
 
 ROOTS = ('/fs/vol/external01', '/sd')  # where an FTP server on the Wii U puts its SD card
 TIMEOUT = 20
@@ -49,6 +50,18 @@ def directory_exists(ftp, path):
     return True
 
 
+def clear_staging(ftp, path):
+    """Clear a retry slot or move it aside if the server refuses to remove it."""
+    try:
+        remove_tree(ftp, path)
+    except ftplib.error_perm:
+        if not directory_exists(ftp, path):
+            raise
+        parent, name = posixpath.split(path)
+        ftp.cwd(parent)
+        ftp.rename(path, posixpath.join(parent, f'.{name.lstrip(".")}.stale-{uuid4().hex[:12]}'))
+
+
 def send(folder, host, progress=None, cancelled=None):
     """the WUP in folder to install/<its name> on the console's SD card; its path there"""
     files = []
@@ -69,11 +82,12 @@ def send(folder, host, progress=None, cancelled=None):
             ftp.mkd(install)
         if directory_exists(ftp, previous):
             if directory_exists(ftp, final):
-                remove_tree(ftp, previous)
+                clear_staging(ftp, previous)
             else:
+                ftp.cwd(install)
                 ftp.rename(previous, final)
         if directory_exists(ftp, part):
-            remove_tree(ftp, part)
+            clear_staging(ftp, part)
         ftp.mkd(part)
         made = {part}
         for path, rel, _ in files:
@@ -98,6 +112,7 @@ def send(folder, host, progress=None, cancelled=None):
         if cancelled and cancelled():
             raise SendError('Stopped.')
         replacing = directory_exists(ftp, final)
+        ftp.cwd(install)
         if replacing:
             ftp.rename(final, previous)
         try:
@@ -130,10 +145,7 @@ def remove_tree(ftp, path):
     try:
         entries = list(ftp.mlsd(path))
     except ftplib.Error:
-        try:
-            names = ftp.nlst(path)
-        except ftplib.Error:
-            return
+        names = ftp.nlst(path)
         entries = []
         for n in names:
             base = posixpath.basename(n)
@@ -145,14 +157,14 @@ def remove_tree(ftp, path):
             except ftplib.Error:
                 entries.append((base, {'type': 'file'}))
     for name, facts in entries:
-        if name in ('.', '..'):
+        if name in ('.', '..') or facts.get('type') in ('cdir', 'pdir'):
             continue
+        if name != posixpath.basename(name) or not name:
+            raise ftplib.error_perm('The Wii U returned an invalid staging folder listing.')
         child = posixpath.join(path, name)
         if facts.get('type') == 'dir':
             remove_tree(ftp, child)
         else:
             ftp.delete(child)
-    try:
-        ftp.rmd(path)
-    except ftplib.Error:
-        pass
+    ftp.cwd(posixpath.dirname(path))
+    ftp.rmd(path)
