@@ -4463,6 +4463,21 @@ bool transfer_source(const Surface &s) {
 }
 }  // namespace
 
+static Surface *display_transfer_source(u32 addr, u32 w, u32 h, bool own_size, bool depth_copy) {
+    const auto compatible = [&](const Surface &s) {
+        return s.w == w && s.h == h && !s.guest_newer && (s.sy > 1 || s.gpu_chain || (own_size && s.gpu_newer));
+    };
+    if (!depth_copy) return find_surface(addr, false, compatible);
+
+    // Depth draws do not advance the color write counter used by find_surface.
+    Surface *src = nullptr;
+    for (auto &s : surfaces)
+        if (s->addr == addr && (!s->depth || s->fmt == 3) && compatible(*s))
+            src = s.get();
+    if (src) used(*src);
+    return src;
+}
+
 // A transfer between two surfaces the game draws at screen size stays on the GPU, at their higher resolution. Paper Mario draws its 3D at
 // double width, scales it down into a buffer, and copies that into the target it draws the 2D on. Through guest memory that would be a
 // readback every frame at the original resolution, and Cemu doesn't read the GPU's work back at all.
@@ -4482,19 +4497,14 @@ static bool gpu_copy_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_
     // tiles in, tiles out (0x20 without 0x02): a texture
     const bool own_size = sy <= 1 && (flags & 0x22) == 0x20 && out_paddr >= mem::VRAM_PADDR && out_paddr < mem::VRAM_PADDR + mem::VRAM_SIZE;
     if ((flip && crop) || in_w < out_w0 || in_h < out_h0) return false;
-    Surface *src = nullptr;
     // Ever Oasis copies D24S8 as RGBA8 for its focus mask. Guest memory
     // contains the clear value, not the GPU's depth; a CPU transfer therefore
     // blurs the whole scene. Keep this experimental path limited to the
     // observed title/format until stencil-preserving transfers are supported.
     const bool depth_copy = ps_depth_copy && g_game.program_id == 0x00040000001a4800ULL
         && (flags & 0x7722) == 0x20;
-    for (auto &x : surfaces)
-        if ((!x->depth || (depth_copy && x->fmt == 3)) && x->addr == in_paddr && x->w == in_w && x->h == in_h && !x->guest_newer &&
-            (x->sy > 1 || x->gpu_chain || (own_size && x->gpu_newer)))
-            src = x.get();
+    Surface *src = display_transfer_source(in_paddr, in_w, in_h, own_size, depth_copy);
     if (!src) return false;
-    used(*src);
     // A small destination still accepts a downsample of an enlarged source.
     // Requiring the source to be 1:1 rejected every such effect pass and
     // forced a GPU readback followed by a CPU conversion and texture upload.

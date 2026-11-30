@@ -34,6 +34,7 @@ def main():
     production += function(source, 'constexpr bool color_has_alpha(') + '\n' + function(source, 'constexpr u32 surface_comp_map(')
     production += '\n' + lookup + '\n' + records
     production += '\ntemplate <class Match>\n' + function(source, 'Surface *find_surface(u32 addr, bool depth, Match match)')
+    production += '\n' + function(source, 'static Surface *display_transfer_source(')
     production += '\n' + copy
     production += '\n' + source[source.index('constexpr u32 SLICES ='):source.index('// A word every 128 bytes')]
     production += '\n' + function(source, 'static int screen_of(')

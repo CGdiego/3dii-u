@@ -365,6 +365,24 @@ static void reuse_latest_color() {
           "RGBA4444 reads the stored alpha again");
 }
 
+static void display_transfer_reuses_latest_color() {
+    reset();
+    auto *latest = append(1, false, false);
+    auto *older = append(1, false, false);
+    auto *depth = append(1);
+    latest->drawn = 9;
+    older->drawn = 8;
+    depth->fmt = 3;
+    latest->sy = older->sy = depth->sy = 2;
+    check(display_transfer_source(latest->addr, latest->w, latest->h, false, false) == latest,
+          "display transfer selects the latest color write even when its allocation is older");
+    latest->guest_newer = true;
+    check(display_transfer_source(latest->addr, latest->w, latest->h, false, false) == older,
+          "display transfer ignores stale GPU aliases");
+    check(display_transfer_source(latest->addr, latest->w, latest->h, false, true) == depth,
+          "the opt-in depth transfer retains its D24S8 source");
+}
+
 static void whole_tiled_copy() {
     reset();
     auto *src = append(1, false, false);
@@ -578,6 +596,7 @@ static void depth_fill_with_texture_alias() {
 
 int main() {
     reuse_latest_color();
+    display_transfer_reuses_latest_color();
     whole_tiled_copy();
     keep_verified_texture_hash();
     locate_complete_lcd();
