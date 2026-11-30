@@ -18,7 +18,7 @@ namespace wiiu { const std::string &data_dir(); void save_flush(bool); int flush
 
 namespace kernel {
 #ifdef __WIIU__
-bool room_network_configured();
+bool room_network_active();
 #endif
 void checkpoint_services(checkpoint::Image &);
 void checkpoint_hid(checkpoint::Image &);
@@ -298,10 +298,13 @@ void pump() {
     const unsigned command = __atomic_exchange_n(&g_3dii_state_command, 0, __ATOMIC_ACQ_REL);
     if (!command) return;
 #ifdef __WIIU__
-    if (kernel::room_network_configured()) {
+    const auto room_blocks_request = [] {
+        if (!kernel::room_network_active()) return false;
         g_3dii_state_status = 0x80000007;
-        return;
-    }
+        LOG("[state] request refused while connecting to or joined to a room\n");
+        return true;
+    };
+    if (room_blocks_request()) return;
 #endif
     // A RAM restore only reads immutable snapshot buffers shared with the writer.
     // Disk reconstruction and replacement captures still wait for publication.
@@ -317,6 +320,9 @@ void pump() {
         return;
     }
     ExclusiveScope lock(gate());
+#ifdef __WIIU__
+    if (room_blocks_request()) return;
+#endif
     if (command == 3) { slot.reset(); slot_available.store(false, std::memory_order_release); g_3dii_state_status = 0; g_3dii_state_bytes = 0; return; }
     if (!check_shared_heap("before checkpoint operation")) {
         g_3dii_state_status = 0x80000005;

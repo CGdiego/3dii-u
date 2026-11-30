@@ -120,6 +120,7 @@ void register_room_dlp() {
 }
 
 void start_room_uds() {
+    checkpoint::Scope state_lock(checkpoint::gate());
     // Install optional adapters before the worker can observe their pointers.
     if (!wiiu::network::wireless_enabled()) return;
     if(!wiiu::network::initialize_sockets()){wiiu::network::report("Could not initialize Wii U networking.");return;}
@@ -134,7 +135,10 @@ bool room_wireless_available() {
     return wiiu::network::wireless_enabled() && live_room && live_room->room.joined();
 }
 
-bool room_network_configured() { return bool(live_room); }
+bool room_network_active() {
+    // The service exists even for offline play.
+    return live_room && live_room->room.state() != azl::RoomClient::State::Idle;
+}
 
 static std::string persistent_room_identity() {
     const std::string path = wiiu::data_dir() + "/multiplayer-console-id.txt";
@@ -238,12 +242,14 @@ void room_chat_send(const std::string &text) {
     if(!room_chat || !room_chat.load()->Post(text.c_str(),text.size())) wiiu::network::report("Chat message is empty or another message is still sending.");
 }
 std::string disconnect_room_uds() {
+    checkpoint::Scope state_lock(checkpoint::gate());
     if (!live_room) return "Room service is unavailable.";
     if (!live_room->room.Stop()) return "Room worker did not stop; restart the game before reconnecting.";
     live_room->engine.OnTransportDown(azl::NetworkStatusChangeReason::ConnectionLost);
     return "Disconnected from the room.";
 }
 std::string configure_room_uds(const wiiu::network::Config &settings, const std::string &authentication) {
+    checkpoint::Scope state_lock(checkpoint::gate());
     if (!live_room || room_shutting_down.load()) return "Room service is shutting down.";
     if (!live_room->room.Stop()) return "Room worker did not stop; restart the game before reconnecting.";
     live_room->engine.OnTransportDown(azl::NetworkStatusChangeReason::ConnectionLost);

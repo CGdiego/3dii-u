@@ -5,6 +5,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'third_party/3dsrecomp/runtime'
+room_source = (RUNTIME / 'services/uds_room.cpp').read_text()
+guard_at = room_source.index('bool room_network_active() {')
+room_guard = room_source[guard_at:room_source.index('\n}', guard_at) + 2]
 source = r'''
 #include "checkpoint.h"
 #include "loader.h"
@@ -75,8 +78,29 @@ static void check_barrier() {
  std::this_thread::sleep_for(std::chrono::milliseconds(10)); assert(!late_reader);
  release_writer=true; w.join(); late.join(); assert(late_reader && !rt_checkpoint_requested);
 }
+namespace azl {
+struct RoomClient {
+ enum class State { Idle, Connecting, Joining, Joined };
+ State current=State::Idle;
+ State state() const {return current;}
+};
+}
+struct Room {azl::RoomClient room;};
+static Room *live_room;
+''' + room_guard + r'''
 int main(int argc, char **argv) {
  assert(argc==2);g_save_base=argv[1];g_mem=ram.data();
+ assert(!room_network_active());
+ Room room;
+ live_room=&room;
+ assert(!room_network_active());
+ for (auto active : {azl::RoomClient::State::Connecting, azl::RoomClient::State::Joining,
+                     azl::RoomClient::State::Joined}) {
+  room.room.current=active;
+  assert(room_network_active());
+ }
+ room.room.current=azl::RoomClient::State::Idle;
+ assert(!room_network_active());
  // Debug RAM operations queue until the same barrier pump, check mappings,
  // and compare the expected word before changing anything.
  w32(0,0x12345678);
