@@ -4,8 +4,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __WIIU__
+#include <coreinit/semaphore.h>
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
+#include <malloc.h>
+#endif
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <filesystem>
 #include <chrono>
@@ -405,6 +413,319 @@ struct StreamHeader {
 };
 static std::vector<StreamHeader> track_music_headers;
 
+// A trace-guided hint file names immutable ranges in the currently mounted ROM.
+struct RomfsWarmRange {
+    u64 offset;
+    std::vector<u8> bytes;
+};
+static std::vector<RomfsWarmRange> romfs_warm_ranges;
+
+struct CourseMusic {
+    u64 offset, size;
+    std::array<u64, 2> stream_offset, stream_size;
+};
+static std::vector<CourseMusic> course_music;
+static std::array<RomfsWarmRange, 2> active_course_music;
+static std::array<size_t, 2> course_music_ready;
+static std::mutex course_music_mutex;
+static OSSemaphore course_music_signal;
+static OSThread course_music_thread;
+static bool course_music_worker_started;
+static CourseMusic requested_course_music{};
+static u64 course_music_generation;
+
+static std::atomic<unsigned> foreground_romfs_reads;
+static std::mutex background_romfs_io;
+
+static ssize_t background_romfs_read(int fd, void* buffer, size_t size, u64 offset) {
+    for (;;) {
+        if (!foreground_romfs_reads.load(std::memory_order_relaxed)) {
+            std::lock_guard<std::mutex> lock(background_romfs_io);
+            if (!foreground_romfs_reads.load(std::memory_order_relaxed))
+                return pread(fd, buffer, size, offset);
+        }
+        OSSleepTicks(OSMillisecondsToTicks(1));
+    }
+}
+
+static int cache_course_music(int, void*) {
+    constexpr size_t chunk_size = 128 << 10;
+    auto* buffer = static_cast<u8*>(memalign(64, chunk_size));
+    const int fd = open((g_game.dir + "/romfs.bin").c_str(), O_RDONLY);
+    if (!buffer || fd < 0) {
+        free(buffer);
+        if (fd >= 0) close(fd);
+        LOG("[course-music] background reader unavailable\n");
+        return 0;
+    }
+    u64 last = 0;
+    for (;;) {
+        OSWaitSemaphore(&course_music_signal);
+        CourseMusic request;
+        u64 generation;
+        {
+            std::lock_guard<std::mutex> lock(course_music_mutex);
+            request = requested_course_music;
+            generation = course_music_generation;
+        }
+        if (last == generation) continue;
+        last = generation;
+        std::array<RomfsWarmRange, 2> streams;
+        for (unsigned i = 0; i < streams.size(); ++i) {
+            streams[i].offset = request.stream_offset[i];
+            streams[i].bytes.resize(request.stream_size[i]);
+        }
+        {
+            std::lock_guard<std::mutex> lock(course_music_mutex);
+            if (course_music_generation != last) continue;
+            active_course_music.swap(streams);
+            course_music_ready = {};
+        }
+        streams = {};
+        const u64 started = real_ns();
+        size_t loaded[2]{};
+        // Publish the first part of both streams early, then fill the remainder.
+        for (size_t at = 0; at < std::max(request.stream_size[0], request.stream_size[1]); at += chunk_size) {
+            for (unsigned i = 0; i < 2; ++i) {
+                if (at >= request.stream_size[i] || loaded[i] != at) continue;
+                const size_t count = std::min<u64>(chunk_size, request.stream_size[i] - at);
+                {
+                    std::lock_guard<std::mutex> lock(course_music_mutex);
+                    if (course_music_generation != last) break;
+                }
+                if (background_romfs_read(fd, buffer, count, request.stream_offset[i] + at) != (ssize_t)count) continue;
+                {
+                    std::lock_guard<std::mutex> lock(course_music_mutex);
+                    if (course_music_generation != last) break;
+                    memcpy(active_course_music[i].bytes.data() + at, buffer, count);
+                    course_music_ready[i] = loaded[i] = at + count;
+                }
+                // Give other file requests a turn between chunks.
+                OSSleepTicks(OSMillisecondsToTicks(1));
+            }
+            std::lock_guard<std::mutex> lock(course_music_mutex);
+            if (course_music_generation != last) break;
+        }
+        LOG("[course-music] course %llx: async normal %u/%u bytes, final %u/%u bytes in %llu ms\n",
+            (unsigned long long)request.offset,
+            (unsigned)loaded[0], (unsigned)request.stream_size[0],
+            (unsigned)loaded[1], (unsigned)request.stream_size[1],
+            (unsigned long long)((real_ns() - started) / 1000000));
+    }
+}
+
+static void start_course_music_worker() {
+    if (course_music.empty()) return;
+    alignas(16) static u8 stack[32 << 10];
+    OSInitSemaphore(&course_music_signal, 0);
+    course_music_worker_started = OSCreateThread(&course_music_thread, cache_course_music, 0, nullptr,
+        stack + sizeof stack, sizeof stack, 24, OS_THREAD_ATTRIB_AFFINITY_CPU0);
+    if (course_music_worker_started) OSResumeThread(&course_music_thread);
+}
+
+// The PC resolves course and stream names against this dump's RomFS index.
+static void load_course_music_index() {
+    if ((g_game.program_id & ~0xffULL) != 0x0004000000030800ULL) return;
+    FILE* hints = fopen((g_game.dir + "/course-music-ranges.txt").c_str(), "r");
+    if (!hints) return;
+    char line[128];
+    u64 previous_end = 0;
+    const auto fits = [](u64 at, u64 n) { return n && at < romfs_size && n <= romfs_size - at; };
+    while (course_music.size() < 128 && fgets(line, sizeof line, hints)) {
+        unsigned long long at, size, normal, normal_size, final, final_size;
+        char trailing;
+        if (sscanf(line, "%llx %llx %llx %llx %llx %llx %c",
+                   &at, &size, &normal, &normal_size, &final, &final_size, &trailing) != 6 ||
+            at < previous_end || !fits(at, size) || !fits(normal, normal_size) ||
+            !fits(final, final_size) || normal_size + final_size > (20u << 20)) {
+            course_music.clear();
+            break;
+        }
+        previous_end = at + size;
+        course_music.push_back({at, size, {normal, final}, {normal_size, final_size}});
+    }
+    fclose(hints);
+    LOG("[course-music] %u course archives indexed\n", (unsigned)course_music.size());
+}
+
+// The course loader only queues the pair. It never waits for the worker.
+static void warm_course_music(u64 offset) {
+    if (!course_music_worker_started) return;
+    auto it = std::upper_bound(course_music.begin(), course_music.end(), offset,
+        [](u64 at, const CourseMusic& course) { return at < course.offset; });
+    if (it == course_music.begin()) return;
+    --it;
+    if (offset - it->offset >= it->size) return;
+    {
+        std::lock_guard<std::mutex> lock(course_music_mutex);
+        if (requested_course_music.stream_offset[0] == it->stream_offset[0]) return;
+        requested_course_music = *it;
+        ++course_music_generation;
+    }
+    OSSignalSemaphore(&course_music_signal);
+}
+
+static bool read_course_music(void* dst, u64 offset, u32 size) {
+    if (!course_music_worker_started) return false;
+    std::lock_guard<std::mutex> lock(course_music_mutex);
+    for (unsigned i = 0; i < active_course_music.size(); ++i) {
+        const auto& stream = active_course_music[i];
+        if (offset < stream.offset) continue;
+        const u64 inside = offset - stream.offset;
+        if (inside >= course_music_ready[i] || size > course_music_ready[i] - inside) continue;
+        memcpy(dst, stream.bytes.data() + inside, size);
+        return true;
+    }
+    return false;
+}
+
+// One bounded window per active file. Replacing a window invalidates in-flight
+// results by generation. The read lock is never held across background I/O.
+constexpr size_t read_ahead_chunk = 64 << 10;
+constexpr size_t read_ahead_window = 256 << 10;
+struct ReadAheadLane {
+    u64 file = ~0ULL, start = 0, generation = 0, use = 0;
+    size_t size = 0, ready = 0;
+    std::array<u8, read_ahead_window> bytes;
+};
+static std::array<ReadAheadLane, 6> read_ahead_lanes;
+static std::mutex read_ahead_mutex;
+static OSSemaphore read_ahead_signal;
+static OSThread read_ahead_thread;
+static bool read_ahead_started;
+static u64 read_ahead_clock;
+
+static int read_ahead_main(int, void*) {
+    const int fd = open((g_game.dir + "/romfs.bin").c_str(), O_RDONLY);
+    auto* buffer = static_cast<u8*>(memalign(64, read_ahead_chunk));
+    if (fd < 0 || !buffer) {
+        if (fd >= 0) close(fd);
+        free(buffer);
+        LOG("[romfs-ahead] worker unavailable\n");
+        return 0;
+    }
+    size_t next = 0;
+    for (;;) {
+        ReadAheadLane* pending = nullptr;
+        u64 generation = 0, offset = 0;
+        size_t at = 0, count = 0;
+        {
+            std::lock_guard<std::mutex> lock(read_ahead_mutex);
+            for (size_t checked = 0; checked < read_ahead_lanes.size(); ++checked) {
+                auto& lane = read_ahead_lanes[next++ % read_ahead_lanes.size()];
+                if (lane.ready == lane.size) continue;
+                pending = &lane;
+                generation = lane.generation;
+                at = lane.ready;
+                offset = lane.start + at;
+                count = std::min(read_ahead_chunk, lane.size - at);
+                break;
+            }
+        }
+        if (!pending) { OSWaitSemaphore(&read_ahead_signal); continue; }
+        const bool ok = background_romfs_read(fd, buffer, count, offset) == (ssize_t)count;
+        {
+            std::lock_guard<std::mutex> lock(read_ahead_mutex);
+            if (pending->generation == generation) {
+                if (ok) {
+                    memcpy(pending->bytes.data() + at, buffer, count);
+                    pending->ready += count;
+                } else pending->size = pending->ready;
+            }
+        }
+        OSSleepTicks(OSMillisecondsToTicks(1));
+    }
+}
+
+static void start_read_ahead() {
+    FILE* flag = fopen((g_game.dir + "/per-file-read-ahead").c_str(), "rb");
+    if (!flag) return;
+    fclose(flag);
+    alignas(16) static u8 stack[32 << 10];
+    OSInitSemaphore(&read_ahead_signal, 0);
+    read_ahead_started = OSCreateThread(&read_ahead_thread, read_ahead_main, 0, nullptr,
+        stack + sizeof stack, sizeof stack, 25, OS_THREAD_ATTRIB_AFFINITY_CPU0);
+    if (read_ahead_started) {
+        OSResumeThread(&read_ahead_thread);
+        LOG("[romfs-ahead] six 256 KiB per-file windows enabled\n");
+    }
+}
+
+static bool read_ahead_lookup(void* dst, u64 offset, u32 size) {
+    if (!read_ahead_started || !size) return false;
+    auto file = std::upper_bound(romfs_index.begin(), romfs_index.end(), offset,
+        [](u64 at, const RomfsFile& f) { return at < f.off; });
+    if (file == romfs_index.begin()) return false;
+    --file;
+    const u64 inside = offset - file->off;
+    if (inside >= file->size || size > file->size - inside) return false;
+    const u64 end = offset + size, file_end = file->off + file->size;
+    bool hit = false, queue = false;
+    {
+        std::lock_guard<std::mutex> lock(read_ahead_mutex);
+        auto lane = std::find_if(read_ahead_lanes.begin(), read_ahead_lanes.end(),
+            [&](const ReadAheadLane& x) { return x.file == file->off; });
+        if (lane == read_ahead_lanes.end())
+            lane = std::min_element(read_ahead_lanes.begin(), read_ahead_lanes.end(),
+                [](const ReadAheadLane& a, const ReadAheadLane& b) { return a.use < b.use; });
+        else if (offset >= lane->start && end - lane->start <= lane->ready) {
+            memcpy(dst, lane->bytes.data() + (offset - lane->start), size);
+            hit = true;
+        }
+        lane->use = ++read_ahead_clock;
+        if (end < file_end && (lane->file != file->off || end < lane->start ||
+            end >= lane->start + lane->size)) {
+            lane->file = file->off;
+            lane->start = end;
+            lane->size = std::min<u64>(read_ahead_window, file_end - end);
+            lane->ready = 0;
+            ++lane->generation;
+            queue = true;
+        }
+    }
+    if (queue) OSSignalSemaphore(&read_ahead_signal);
+    return hit;
+}
+
+static void preload_romfs_warm_ranges() {
+    if ((g_game.program_id & ~0xffULL) != 0x0004000000030800ULL) return;
+    auto* hints = fopen((g_game.dir + "/romfs-warm-ranges.txt").c_str(), "r");
+    if (!hints) return;
+    constexpr u64 budget = 24 << 20;
+    const u64 started = real_ns();
+    u64 used = 0, previous_end = 0;
+    char line[80];
+    while (romfs_warm_ranges.size() < 128 && fgets(line, sizeof line, hints)) {
+        unsigned long long offset, size;
+        char trailing;
+        if (sscanf(line, "%llx %llx %c", &offset, &size, &trailing) != 2 ||
+            !size || offset < previous_end || offset >= romfs_size ||
+            size > romfs_size - offset || size > budget - used)
+            break;
+        previous_end = offset + size;
+        RomfsWarmRange range{offset, std::vector<u8>(size)};
+        if (romfs_read_at(range.bytes.data(), size, offset) != (ssize_t)size) continue;
+        used += size;
+        romfs_warm_ranges.push_back(std::move(range));
+    }
+    fclose(hints);
+    LOG("[romfs-cache] preloaded %u trace-guided ranges, %llu KB in %llu ms\n",
+        (unsigned)romfs_warm_ranges.size(), (unsigned long long)(used >> 10),
+        (unsigned long long)((real_ns() - started) / 1000000));
+}
+
+static bool read_romfs_warm_range(void* dst, u64 offset, u32 size) {
+    if (romfs_warm_ranges.empty()) return false;
+    auto it = std::upper_bound(romfs_warm_ranges.begin(), romfs_warm_ranges.end(), offset,
+        [](u64 at, const RomfsWarmRange& range) { return at < range.offset; });
+    if (it == romfs_warm_ranges.begin()) return false;
+    --it;
+    const u64 inside = offset - it->offset;
+    if (inside >= it->bytes.size() || size > it->bytes.size() - inside) return false;
+    memcpy(dst, it->bytes.data() + inside, size);
+    return true;
+}
+
 static void preload_track_music_headers() {
     if ((g_game.program_id & ~0xffULL) != 0x0004000000030800ULL) return;
     const u64 started = real_ns();
@@ -452,7 +773,11 @@ static bool open_romfs() {
 #endif
     build_romfs_index();
 #ifdef __WIIU__
+    load_course_music_index();
+    preload_romfs_warm_ranges();
     preload_track_music_headers();
+    start_course_music_worker();
+    start_read_ahead();
 #endif
     return true;
 }
@@ -677,16 +1002,31 @@ struct FileSession : Service {
             s64 n;
             // Storage can take a long time to answer: the game's other threads run meanwhile, as they do on a 3DS (run_blocked)
             const auto began = std::chrono::steady_clock::now();
-            u64 io_ns = 0;
+            u64 io_ns = 0, romfs_lock_ns = 0;
             bool cached = false;
             run_blocked(*ipc.lk, [&] {
-            const auto io_began = std::chrono::steady_clock::now();
+            auto io_began = std::chrono::steady_clock::now();
             if (romfs) {
+#ifdef __WIIU__
+                struct ForegroundRead {
+                    ForegroundRead() { foreground_romfs_reads.fetch_add(1, std::memory_order_relaxed); }
+                    ~ForegroundRead() { foreground_romfs_reads.fetch_sub(1, std::memory_order_relaxed); }
+                } foreground;
+#endif
                 FsIo io(0x0802);
+                const auto acquired = std::chrono::steady_clock::now();
+                romfs_lock_ns = (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(acquired - io_began).count();
+                io_began = acquired;
                 log_romfs_read(base + off);
+#ifdef __WIIU__
+                if (off < size && len) warm_course_music(base + off);
+#endif
                 if (off >= size) n = 0;
 #ifdef __WIIU__
-                else if (read_track_music_header(gptr(dst), base + off, (u32)std::min<u64>(len, size - off))) {
+                else if (read_course_music(gptr(dst), base + off, (u32)std::min<u64>(len, size - off)) ||
+                         read_romfs_warm_range(gptr(dst), base + off, (u32)std::min<u64>(len, size - off)) ||
+                         read_track_music_header(gptr(dst), base + off, (u32)std::min<u64>(len, size - off)) ||
+                         read_ahead_lookup(gptr(dst), base + off, (u32)std::min<u64>(len, size - off))) {
                     n = (s64)std::min<u64>(len, size - off);
                     cached = true;
                 }
@@ -725,10 +1065,11 @@ struct FileSession : Service {
                 const u64 wait_ns = romfs_read_delay(ipc, len, spent_ns, cached);
 #ifdef __WIIU__
                 report_read_timing(len, io_ns, spent_ns, wait_ns);
-                if (io_ns >= 16000000 && wiiu::av_timing_enabled())
-                    LOG("[fs-slow] RomFS offset %llx length %u returned %lld native %llu us cached %u\n",
+                if (io_ns + romfs_lock_ns >= 16000000 && wiiu::av_timing_enabled())
+                    LOG("[fs-slow] RomFS offset %llx length %u returned %lld native %llu us cached %u lock %llu us\n",
                         (unsigned long long)(base + off), len, (long long)n,
-                        (unsigned long long)(io_ns / 1000), (unsigned)cached);
+                        (unsigned long long)(io_ns / 1000), (unsigned)cached,
+                        (unsigned long long)(romfs_lock_ns / 1000));
 #endif
             }
             if (extdata) {
@@ -1211,6 +1552,24 @@ struct FsUser : Service {
                 result = open_file(&archive, path, flags, &file);
                 if (result) file.reset();
             });
+            ipc.result(result, 1, 2);
+            ipc.handles(2, {file}, true);
+            return;
+        }
+        if (ipc.cmd() == 0x0803 && ipc[2] == 3) {  // Read-only SelfNCCH.
+            // The first open builds the RomFS index and may preload music.
+            // It needs the ROM lock, but it does not touch the archive table.
+            Archive archive{3, "", true};
+            const LowPath path = read_path(ipc[5], ipc[6], ipc[12]);
+            const u32 flags = ipc[7];
+            ObjPtr file;
+            u32 result;
+            run_blocked(*ipc.lk, [&] {
+                FsIo io(0x3803);
+                result = open_file(&archive, path, flags, &file);
+                if (result) file.reset();
+            });
+            g_missing_system_archive = 0;
             ipc.result(result, 1, 2);
             ipc.handles(2, {file}, true);
             return;
