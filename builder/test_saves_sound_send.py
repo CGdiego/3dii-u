@@ -377,10 +377,15 @@ try:
     # ---- the window's own sounds: made once into a folder and read back from it; the mixer adds the loop and the clicks
     import sounds
     snd = os.path.join(base, 'sounds')
-    made = sounds.load(snd)
+    sounds.BUNDLED = os.path.join(base, 'no app sounds')  # as a run from the source: nothing ready-made
+    quick = sounds.load(os.path.join(base, 'quick'))
+    assert quick['ambient'] is None and quick['select'] is not None, "the slow loop was made in the window's own process"
+    made = sounds.load(snd, make_ambient=True)
     assert set(made) == {'move', 'select', 'back', 'page', 'done', 'error', 'ambient'} and len(made['ambient']) == int(sounds.LOOP * sounds.RATE)
     assert sorted(os.listdir(snd)) == sorted(f'{n}.v{sounds.VERSION}.wav' for n in made)
     assert sounds.load(snd)['select'] == made['select'], 'the kept sound reads back otherwise'
+    sounds.BUNDLED = snd  # the app's own, ready-made: read as they are, nothing made
+    assert sounds.load(os.path.join(base, 'elsewhere'))['ambient'] == made['ambient'] and not os.path.exists(os.path.join(base, 'elsewhere'))
     loop = made['ambient']
     assert abs(loop[0] - loop[-1]) < 3000, 'the loop jumps at its seam'
     player = sounds.Player(snd)

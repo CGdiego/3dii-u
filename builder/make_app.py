@@ -216,6 +216,20 @@ def unconfirmed(compat, games, catalog_games=None):
     return sorted(g['slug'] for k, g in compat.items() if not k.startswith('_') and g['status'] == 'Complete' and not listed(g['slug']))
 
 
+def made_sounds():
+    """the window's sounds, made here once (seconds of Python a user's first start must not spend), in the work folder"""
+    import sounds
+    folder = tempfile.mkdtemp(prefix='3diiu-sounds-')  # beside nothing PyInstaller cleans; the system's temp folder clears it
+    real = sounds.BUNDLED
+    sounds.BUNDLED = folder  # what's made here, not what a source run kept
+    try:
+        made = sounds.load(folder, make_ambient=True)
+    finally:
+        sounds.BUNDLED = real
+    assert all(made[n] is not None for n in sounds.NAMES), 'a sound could not be made'
+    return folder
+
+
 def release_tag(argv, version):
     """the tag after --release, or '' without one; an exit if it isn't one of this version's"""
     if '--release' not in argv:
@@ -269,6 +283,7 @@ def main():
             '--add-data', f'{os.path.join(HERE, "HOMEBREW_GUIDE.txt")}{os.pathsep}.',
             '--add-data', f'{os.path.join(HERE, "faq.nl.json")}{os.pathsep}.',
             '--add-data', f'{os.path.join(HERE, "lang")}{os.pathsep}lang',  # the window's translations (gui.ui_strings)
+            '--add-data', f'{made_sounds()}{os.pathsep}sounds',  # its clicks and ambient loop, ready-made (sounds.py)
             '--add-data', f'{os.path.join(HERE, "icon.png")}{os.pathsep}.',
             '--add-data', f'{os.path.join(HERE, "bin", "makerom.exe")}{os.pathsep}bin',
             '--collect-submodules', 'pyctr', '--hidden-import', 'gui', '--hidden-import', 'covers', '--hidden-import', 'cia_to_decrypted_3ds', '--hidden-import', 'wup_update']
