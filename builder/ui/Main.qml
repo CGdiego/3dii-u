@@ -1731,6 +1731,16 @@ ApplicationWindow {
                             dot: app.vcMenuReady ? "ok" : "bad"
                             Btn { compact: true; text: tr("Folder"); enabled: !win.busy; accessibleName: "Choose a DS Virtual Console game's content folder"; onClicked: app.chooseVcMenu() }
                         }
+                        Image {  // what the menu looks like, drawn from the player's own copy (vcmenu.preview)
+                            visible: app.gameMenu && app.menuStyle === "vc" && app.vcMenuPreview !== ""
+                            source: app.vcMenuPreview
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 480
+                            Layout.preferredHeight: width * 9 / 16
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true; mipmap: true; asynchronous: true; cache: false
+                            Accessible.name: "What the Virtual Console menu looks like"
+                        }
                         SRow {
                             title: tr("Online Play")
                             Btn { compact: true; text: tr("Set up SD card"); enabled: !win.busy; onClicked: app.configureOnline() }

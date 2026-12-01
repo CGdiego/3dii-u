@@ -259,6 +259,200 @@ def pack(source, out, log=print):
     return stamp
 
 
+# ---------------------------------------------------------------- a picture of it, for the Builder's window
+
+OWN_WORDS = {'VCM_MANUAL_BUTTON_LABEL': {'en': 'Options', 'nl': 'Opties'}}  # as port/wiiu/vcmenu_scene.cpp words it
+
+
+def preview(source, out_png, language='en', size=(640, 360)):
+    """A picture of the menu's main page at rest, as the TV shows it, from the player's own copy: for the Builder's window, which shows
+    what the Virtual Console menu style gives. Drawn here from the scene's sprites and labels as port/wiiu/vcmenu_scene.cpp draws them
+    (no scripts run: every button in its idle look); the game's screens as plain dark panels. Never part of a build."""
+    from PIL import Image
+    root = menu_root(source)
+    if not root:
+        raise VcMenuError(f'no DS Virtual Console menu in {source}')
+    data = os.path.join(root, 'data')
+
+    def read_json(rel):
+        with open(os.path.join(data, rel.lstrip('/')), encoding='utf-8-sig') as f:
+            return json.load(f)
+
+    deps = {r['id']: r for r in read_json('dependencies.json')['resources']}
+    strings, variables = {}, {}
+    for rel in (f'strings/{language}/strings.json', 'strings/strings.json'):
+        if os.path.isfile(os.path.join(data, rel)):
+            s = read_json(rel)
+            for k, parts in (s.get('exploded_strings') or {}).items():
+                strings.setdefault(k, parts)
+            for k, v in (s.get('strings') or {}).items():
+                strings.setdefault(k, v)
+    for name in ('A', 'B', 'ZR'):
+        variables['BUTTON_' + name] = strings.get('SYS_BUTTON_' + name, '')
+
+    def text(t):
+        if not t.startswith('@'):
+            return t
+        key = t[1:]
+        if key in OWN_WORDS:
+            return OWN_WORDS[key].get(language, OWN_WORDS[key]['en'])
+        v = strings.get(key, key)
+        if isinstance(v, list):  # its parts, a variable's value where one's known
+            v = ''.join(p.get('value', '') if p.get('type') != 'variable' else variables.get(p.get('name'), '') for p in v)
+        return v
+
+    images = {}
+
+    def image(path):
+        if path not in images:
+            images[path] = Image.open(os.path.join(data, path.lstrip('/'))).convert('RGBA')
+        return images[path]
+
+    def tinted(img, color):
+        r, g, b, a = (max(0.0, min(1.0, c)) for c in color)
+        if (r, g, b, a) == (1, 1, 1, 1):
+            return img
+        ch = img.split()
+        mul = [ch[0].point(lambda x: x * r), ch[1].point(lambda x: x * g), ch[2].point(lambda x: x * b), ch[3].point(lambda x: x * a)]
+        return Image.merge('RGBA', mul)
+
+    fonts = {}
+
+    def font(fid):
+        if fid not in fonts:
+            path = deps[fid]['path']
+            with open(os.path.join(data, path.lstrip('/')), 'rb') as f:
+                fd = bmfont(f.read())
+            pages = []
+            for page in fd['pages']:
+                folder = os.path.dirname(os.path.join(data, path.lstrip('/')))
+                match = [n for n in os.listdir(folder) if n.lower() == page.lower()]
+                pages.append(Image.open(os.path.join(folder, match[0])).convert('RGBA') if match else None)
+            fonts[fid] = (fd, pages)
+        return fonts[fid]
+
+    scene = read_json('defaultscene.scene')['rootWorldNode']
+    hidden = set()  # a button's looks but its idle one
+
+    def scripts(n):
+        for c in n.get('components') or []:
+            if c.get('type') == 'script':
+                for k, v in (c.get('properties') or {}).items():
+                    if k in ('focusedVisual', 'pressedVisual', 'disabledVisual') and isinstance(v, dict):
+                        hidden.add(v.get('linkId'))
+        for ch in n.get('children') or []:
+            scripts(ch)
+    scripts(scene)
+
+    def mul(a, b):
+        return [a[0] * b[0] + a[1] * b[3], a[0] * b[1] + a[1] * b[4], a[0] * b[2] + a[1] * b[5] + a[2],
+                a[3] * b[0] + a[4] * b[3], a[3] * b[1] + a[4] * b[4], a[3] * b[2] + a[4] * b[5] + a[5]]
+
+    items = []
+
+    def walk(n, parent):
+        if not n.get('enabled', True) or n.get('name') in ('settings_page', 'overlapping_screens', 'occulting_black_sprite', 'screens'):
+            return
+        m = mul(parent, n.get('transform') or [1, 0, 0, 0, 1, 0])
+        if n.get('category', 0) in (0, 1, 4):  # the TV camera's mask: 19
+            for c in n.get('components') or []:
+                if c.get('type') in ('sprite', 'sheet_sprite', 'label') and c.get('enabled', True) and c.get('id') not in hidden:
+                    items.append((c.get('layer', 0), len(items), c, m))
+        for ch in n.get('children') or []:
+            walk(ch, m)
+    walk(scene, [1, 0, 0, 0, 1, 0])
+    items.sort(key=lambda i: (i[0], i[1]))
+
+    canvas = Image.new('RGBA', (1280, 720), (0, 0, 0, 255))
+    for _, _, c, m in items:  # the world's (0, 0) is the TV's top middle, y up
+        kx, ky = (m[0] ** 2 + m[3] ** 2) ** 0.5, (m[1] ** 2 + m[4] ** 2) ** 0.5
+        cx, cy = m[2] + 640, -m[5]
+        color = c.get('color') or [1, 1, 1, 1]
+        if c['type'] == 'label':
+            fid = c.get('fontResource')
+            if fid not in deps:
+                continue
+            fd, pages = font(fid)
+            chars = {int(k): v for k, v in fd['chars'].items()}
+            line_h = fd['common']['lineHeight']
+            words = text(c.get('text', ''))
+
+            def width(s):
+                return sum(chars[ord(ch)]['xa'] for ch in s if ord(ch) in chars)
+            lines = []
+            for para in words.split('\n'):
+                if c.get('wordWrap') and c.get('wrapWidth'):
+                    line = ''
+                    for word in para.split(' '):
+                        tried = word if not line else line + ' ' + word
+                        if line and width(tried) > c['wrapWidth']:
+                            lines.append(line)
+                            line = word
+                        else:
+                            line = tried
+                    lines.append(line)
+                else:
+                    lines.append(para)
+            widest = max((width(l) for l in lines), default=0)
+            ha, va = c.get('horizontalAnchor'), c.get('verticalAnchor')
+            left = 0 if ha == 'Left' else -widest if ha == 'Right' else -widest / 2
+            top = 0 if va == 'Top' else -line_h * len(lines) if va == 'Bottom' else -line_h * len(lines) / 2
+            top_c, bottom_c = c.get('gradientcolortop') or [1, 1, 1, 1], c.get('gradientcolorbottom') or [1, 1, 1, 1]
+            mid = [color[i] * (top_c[i] + bottom_c[i]) / 2 for i in range(4)]
+            passes = [((c.get('shadowoffsetx', 0), -c.get('shadowoffsety', 0)), c.get('shadowcolor') or [0, 0, 0, 1])] if c.get('has_shadow') else []
+            passes.append(((0, 0), mid))
+            for (dx, dy), col in passes:
+                for li, l in enumerate(lines):
+                    align = c.get('alignment')
+                    x = left + (0 if align == 'Left' else widest - width(l) if align == 'Right' else (widest - width(l)) / 2)
+                    y = top + li * line_h
+                    for ch in l:
+                        g = chars.get(ord(ch))
+                        if not g:
+                            continue
+                        page = pages[g['page']] if g['page'] < len(pages) else None
+                        if page and g['w'] and g['h']:
+                            glyph = tinted(page.crop((g['x'], g['y'], g['x'] + g['w'], g['y'] + g['h'])), col)
+                            gw, gh = max(1, round(g['w'] * kx)), max(1, round(g['h'] * ky))
+                            canvas.alpha_composite(glyph.resize((gw, gh), Image.BILINEAR),
+                                                   (round(cx + (x + g['xo']) * kx + dx), round(cy + (y + g['yo']) * ky + dy)))
+                        x += g['xa']
+            continue
+        w, h = round(c.get('width', 0) * kx), round(c.get('height', 0) * ky)
+        if w <= 0 or h <= 0:
+            continue
+        if c['type'] == 'sheet_sprite':
+            sheet = deps.get(c.get('spriteSheet'))
+            if not sheet:
+                continue
+            slices = read_json(sheet['path']).get('slices', {})
+            box = slices.get(c.get('frame'))
+            if not box:
+                continue
+            atlas = image(sheet['path'].rsplit('.', 1)[0] + '.png')
+            img = atlas.crop((box[0], box[1], box[0] + box[2], box[1] + box[3])).resize((w, h), Image.BILINEAR)
+        else:
+            res = deps.get(c.get('resourceId'))
+            if not res:
+                continue
+            if '_ph.' in res['path']:  # a picture of the game goes there: a dark screen
+                img = Image.new('RGBA', (w, h), (40, 44, 56, 255))
+            else:
+                src = image(res['path'])
+                rx, ry = c.get('repeatX', 1), c.get('repeatY', 1)
+                if rx != 1 or ry != 1:  # tiled
+                    tile = src.resize((max(1, round(w / rx)), max(1, round(h / ry))), Image.BILINEAR)
+                    img = Image.new('RGBA', (w, h))
+                    for ty in range(0, h, tile.size[1]):
+                        for tx in range(0, w, tile.size[0]):
+                            img.paste(tile, (tx, ty))
+                else:
+                    img = src.resize((w, h), Image.BILINEAR)
+        canvas.alpha_composite(tinted(img, color), (round(cx - w / 2), round(cy - h / 2)))
+    canvas.convert('RGB').resize(size, Image.LANCZOS).save(out_png)
+    return out_png
+
+
 def current(source, out):
     """the pack in `out` was made from `source` as it is now"""
     root = menu_root(source)

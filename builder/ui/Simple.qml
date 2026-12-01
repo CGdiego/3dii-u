@@ -308,6 +308,12 @@ ApplicationWindow {
                     Label { text: app.vcMenuText; Layout.maximumWidth: 420; elide: Text.ElideMiddle }
                     Button { text: "Choose folder"; onClicked: app.chooseVcMenu() }
                 }
+                Image {
+                    visible: app.gameMenu && app.menuStyle === "vc" && app.vcMenuPreview !== ""
+                    source: app.vcMenuPreview
+                    Layout.preferredWidth: 320; Layout.preferredHeight: 180
+                    fillMode: Image.PreserveAspectFit; smooth: true; cache: false
+                }
                 RowLayout {
                     visible: app.gameMenu
                     Label { text: "Overlay shortcut:" }
