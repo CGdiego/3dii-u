@@ -77,6 +77,7 @@
 #include "mii_select.h"
 #include "swkbd.h"
 #include "ui_font.h"
+#include "vcmenu_scene.h"
 #include "vertex_arrays.h"
 #include "wiiu.h"
 
@@ -4054,6 +4055,7 @@ bool transfer_source(const Surface &s);
 size_t next_surface_retirement;
 
 void forget_unused() {
+    if (wiiu::menu_open()) return;  // the menu draws the game's last pictures (menu_shot): their targets stay while it's up
     constexpr u64 kForgetAfter = 1800;  // presents: half a minute at 60, a minute at 30
     for (size_t checked = 0; checked < surfaces.size(); ++checked) {
         if (next_surface_retirement >= surfaces.size()) next_surface_retirement = 0;
@@ -4224,6 +4226,7 @@ using screens::Rect;
 
 void draw_rect(u32 w, u32 h, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1);
 
+Screen menu_shot[2];  // what each screen showed last: the DS Virtual Console menu draws the game from these (draw_vcmenu_on)
 void show_screen(int which, GX2Texture *tex, bool flip, float v_lo = 0, float v_hi = 1, float u_hi = 1) {
     if (which == 0) top_shown = true, st_top_pictures++;
     else frame_cap_wait();
@@ -4235,6 +4238,7 @@ void show_screen(int which, GX2Texture *tex, bool flip, float v_lo = 0, float v_
     sc.v_lo = v_lo;
     sc.v_hi = v_hi;
     sc.u_hi = u_hi;
+    menu_shot[which] = sc;
     const int layout = tv_layout;
     if (layout != tv_layout_shown) {  // what was beside the pictures before goes
         GX2ClearColor(tv_cb, 0, 0, 0, 1);
@@ -4331,6 +4335,15 @@ void make_font() {
 void set_blit_colors(float r, float g2, float b, float add_r, float add_g, float add_b) {
     auto *u = (u32 *)ring_alloc(256, 256);
     const float v[8] = {r, g2, b, 1, add_r, add_g, add_b, add_r + add_g + add_b > 0 ? 1.0f : 0.0f};
+    for (u32 i = 0; i < 8; i++) u[i] = swap_float(v[i]);
+    GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_UNIFORM_BLOCK), u, 32);
+    GX2SetPixelUniformBlock(0, 32, u);
+}
+
+// the blit's colour with an alpha of its own (set_blit_colors leaves it 1): the texture times (r, g, b, a)
+void set_blit_tint(float r, float g2, float b, float a) {
+    auto *u = (u32 *)ring_alloc(256, 256);
+    const float v[8] = {r, g2, b, a, 0, 0, 0, 0};
     for (u32 i = 0; i < 8; i++) u[i] = swap_float(v[i]);
     GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_UNIFORM_BLOCK), u, 32);
     GX2SetPixelUniformBlock(0, 32, u);
@@ -5460,6 +5473,7 @@ static void relieve_mem1() {
     }
 }
 
+static void vc_load();  // the DS Virtual Console menu (below, beside the options menu)
 void gfx_thread_init() {
     OSReport("[3dii-u startup] initializing GX2\n");
     int_floats.fill();
@@ -5484,6 +5498,7 @@ void gfx_thread_init() {
     load_shader_tables();
     OSReport("[3dii-u startup] shader tables loaded\n");
     load_pad_bezel();
+    vc_load();
     shader_compile_init();  // what the set lacks, the console compiles as it goes
     vs_ubo_loc = vs_passthrough->uniformBlockCount ? vs_passthrough->uniformBlocks[0].offset : 0;
     ps_ubo_loc = ps_blit->uniformBlockCount ? ps_blit->uniformBlocks[0].offset : 0;
@@ -5690,6 +5705,8 @@ static void next_resolution(int dir) {
 }
 
 static bool menu_allowed = true;
+static bool vc_enabled;                       // the DS Virtual Console menu instead of this one (below)
+static volatile bool vc_fresh, vc_options;  // (see there)
 bool menu_open() { return menu_is_open; }
 void menu_disable() { menu_allowed = false; }
 int game_speed() { return menu_speed; }
@@ -5714,6 +5731,8 @@ void menu_input(u32 pressed, bool toggle) {
     if (!menu_is_open) {
         if (menu_allowed && toggle) {
             menu_item = 0;
+            vc_fresh = vc_enabled;  // the DS Virtual Console menu, made anew
+            vc_options = false;
             menu_is_open = true;
         }
         return;
@@ -5722,7 +5741,16 @@ void menu_input(u32 pressed, bool toggle) {
         if(toggle && !network_keyboard::active()) {network_menu::close();return;}
         network_menu::buttons(pressed);return;
     }
-    if (toggle || (pressed & VPAD_BUTTON_B)) { menu_is_open = false; return; }
+    if (vc_enabled && !vc_options) {  // the DS Virtual Console menu reads the GamePad itself (menu_pad)
+        if (toggle) menu_is_open = false;
+        return;
+    }
+    if (toggle) { menu_is_open = false; return; }
+    if (pressed & VPAD_BUTTON_B) {
+        if (vc_enabled) vc_options = false;  // back to the DS Virtual Console menu
+        else menu_is_open = false;
+        return;
+    }
     const auto rows = menu_rows();
     const int count = rows.count();
 #ifndef RECOMP_CLASSIC_MENU
@@ -5772,7 +5800,10 @@ void menu_input(u32 pressed, bool toggle) {
     }
 #endif
     if (pressed & VPAD_BUTTON_A) {
-        if (menu_item == 0) menu_is_open = false;
+        if (menu_item == 0) {
+            if (vc_enabled) vc_options = false;
+            else menu_is_open = false;
+        }
 #ifndef RECOMP_CLASSIC_MENU
         if (menu_item == rows.backup) save_backup::requests.request(save_backup::Action::Export);
         if (menu_item == rows.restore || menu_item == rows.restart) {
@@ -5788,6 +5819,7 @@ void menu_input(u32 pressed, bool toggle) {
 }
 
 void menu_touch(int x, int y) {
+    if (vc_enabled && !vc_options) return;  // the DS Virtual Console menu takes touch itself
 #ifndef RECOMP_CLASSIC_MENU
     if (save_backup::requests.view().busy) return;
     const auto rows = menu_rows();
@@ -6181,10 +6213,305 @@ static void draw_network_on(GX2ColorBuffer *cb) {
     text("B: BACK     A: CHOOSE     RIGHT STICK / TOUCH: SCROLL",24,460,2,.65f,.75f,.9f,65);
     GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER,cb->surface.image,cb->surface.imageSize);
 }
+// ---- the Wii U's DS Virtual Console menu, from the player's own copy (builder/vcmenu.py packs it into content/vcmenu): its engine
+// (vcmenu_scene.cpp) runs its own scripts, made anew at each opening, and draws as quads; the game's last pictures where its screens go.
+// In place of the options menu when the title has a pack (set vcmenu 0 from the PC, or a file "novcmenu" in the data folder: the options
+// menu again). Its ZL button opens the options menu over it (Host::manual), whose Back to Game returns to it.
+static std::string vc_data;     // data.lua, kept to make the menu anew at each opening
+static vcmenu::Scene *vc_scene;
+static std::vector<GX2Texture> vc_tex;  // by Scene::textures, made when the menu is first opened
+static bool vc_textures_tried;
+// vc_enabled, vc_fresh: (input thread) opened, the GPU thread makes the menu anew before its next look; vc_options: the options menu over it
+static volatile bool vc_closed;    // the scripts closed it
+static volatile bool vc_relaunch;  // a reset, or a restore point to load: the title starts again once it closes
+static volatile bool menu_reset;
+static GX2Sampler vc_point, vc_repeat;
+static std::vector<vcmenu::Quad> vc_quads;
+static vcmenu::Input vc_input;  // (input thread) the GamePad as the menu reads it
+static volatile u32 vc_pressed, vc_press_frames;  // buttons a test from the PC holds for a few frames ("set vcpress <vcmenu::Input bits>")
+static int vc_backup[6];
+
+bool menu_wants_reset() { return menu_reset; }
+void menu_pad(u32 held, float lx, float ly, float rx, float ry, bool touch, u16 x, u16 y) {
+    static const struct {
+        u32 vpad, menu;
+    } k_map[] = {{VPAD_BUTTON_A, vcmenu::Input::A}, {VPAD_BUTTON_B, vcmenu::Input::B}, {VPAD_BUTTON_X, vcmenu::Input::X},
+                 {VPAD_BUTTON_Y, vcmenu::Input::Y}, {VPAD_BUTTON_UP, vcmenu::Input::UP}, {VPAD_BUTTON_DOWN, vcmenu::Input::DOWN},
+                 {VPAD_BUTTON_LEFT, vcmenu::Input::LEFT}, {VPAD_BUTTON_RIGHT, vcmenu::Input::RIGHT}, {VPAD_BUTTON_L, vcmenu::Input::L},
+                 {VPAD_BUTTON_R, vcmenu::Input::R}, {VPAD_BUTTON_ZL, vcmenu::Input::ZL}, {VPAD_BUTTON_ZR, vcmenu::Input::ZR},
+                 {VPAD_BUTTON_PLUS, vcmenu::Input::PLUS}, {VPAD_BUTTON_MINUS, vcmenu::Input::MINUS},
+                 {VPAD_BUTTON_STICK_L, vcmenu::Input::STICK_L}, {VPAD_BUTTON_STICK_R, vcmenu::Input::STICK_R}};
+    vcmenu::Input in;
+    for (const auto &m : k_map)
+        if (held & m.vpad) in.buttons |= m.menu;
+    in.lx = lx, in.ly = ly, in.rx = rx, in.ry = ry;
+    in.touch = touch, in.tx = x, in.ty = y;
+    vc_input = in;
+}
+
+// the strings folder for the game's language (cfg.cpp's choice, services/languages.h's order); English where the menu has none
+static const char *vc_language() {
+    static const char *const k_folders[12] = {"ja", "en", "fr", "de", "it", "es", "en", "en", "nl", "pt", "ru", "en"};
+    const int l = kernel::cfg_language();
+    return l >= 0 && l < 12 ? k_folders[l] : "en";
+}
+
+// what the menu asks of the game (GPU thread, as it draws)
+struct ConsoleHost : vcmenu::Host {
+    std::string read(const std::string &path) override {
+        wiiu::romfs_begin();
+        const std::vector<u8> d = read_whole(("fs:/vol/content/vcmenu/" + path).c_str(), 0);
+        wiiu::romfs_end();
+        return std::string((const char *)d.data(), d.size());
+    }
+    // the newest backup on the card is its restore point, as the card thread last found it: this thread draws, and never waits on the card
+    bool has_state() override { return save_backup::known_newest(vc_backup); }
+    void state_date(int out[6]) override { memcpy(out, vc_backup, sizeof vc_backup); }
+    void save_state() override { save_backup::requests.request(save_backup::Action::Export); }
+    void restore_state() override {  // staged for the next start, which comes as the menu closes
+        save_backup::requests.request(save_backup::Action::StageRestore);
+        vc_relaunch = true;
+    }
+    void reset() override { vc_relaunch = true; }
+    void quit() override { vc_closed = true; }
+    bool bilinear() override { return g_settings.smooth; }
+    void set_bilinear(bool b) override {
+        g_settings.smooth = b;
+        screen_smooth.store(b, std::memory_order_relaxed);
+        wiiu::settings_due = true;
+    }
+    int layout() override {
+        for (int i = 0; i < vcmenu::layout_count; i++)
+            if (vcmenu::layouts[i].tv == tv_layout && vcmenu::layouts[i].pad == pad_layout) return i + 1;
+        return 1;
+    }
+    void set_layout(int l) override {
+        tv_layout = g_settings.tv_layout = vcmenu::layouts[l - 1].tv;
+        pad_layout = g_settings.pad_layout = vcmenu::layouts[l - 1].pad;
+        wiiu::settings_due = true;
+    }
+    // a WAV of the pack, read once and kept (the voices may still be playing it), each channel's samples big-endian on their own
+    std::vector<std::pair<std::string, audio::MenuSound>> sounds;
+    void play_sound(const std::string &file, float volume) override {
+        for (auto &s : sounds)
+            if (s.first == file) return audio::play_menu_sound(s.second, volume);
+        const std::string b = read(file);
+        audio::MenuSound m;
+        auto le16 = [&](size_t at) { return (u32)(u8)b[at] | (u32)(u8)b[at + 1] << 8; };
+        auto le32 = [&](size_t at) { return le16(at) | le16(at + 2) << 16; };
+        u32 bits = 0;
+        for (size_t at = 12; b.size() >= 20 && !b.compare(0, 4, "RIFF") && at + 8 <= b.size();) {
+            const u32 size = le32(at + 4);
+            if (!b.compare(at, 4, "fmt ") && at + 24 <= b.size()) {
+                m.channels = (int)le16(at + 10), m.rate = le32(at + 12), bits = le16(at + 22);
+            } else if (!b.compare(at, 4, "data") && bits == 16 && (m.channels == 1 || m.channels == 2)) {
+                m.frames = std::min<u32>(size, (u32)(b.size() - at - 8)) / (2 * m.channels);
+                for (int c = 0; c < m.channels; c++) {
+                    m.data[c] = (s16 *)memalign(64, m.frames * 2 + 64);
+                    if (!m.data[c]) return;
+                    for (u32 i = 0; i < m.frames; i++) m.data[c][i] = (s16)le16(at + 8 + (i * m.channels + c) * 2);  // (stored big-endian, as AX reads)
+                    DCFlushRange(m.data[c], m.frames * 2);
+                }
+                break;
+            }
+            at += 8 + size + (size & 1);
+        }
+        if (!m.frames) LOG("[vcmenu] %s isn't a sound this can play\n", file.c_str());
+        sounds.emplace_back(file, m);
+        audio::play_menu_sound(m, volume);
+    }
+    void stop_sounds() override { audio::stop_menu_sounds(); }
+    void manual() override {
+        menu_item = 0;
+#ifndef RECOMP_CLASSIC_MENU
+        menu_confirm = -1;
+#endif
+        vc_options = true;
+    }
+    void log(const char *line) override { LOG("%s\n", line); }
+} vc_host;
+
+// (GPU thread, at start) the pack's data, if the title has one: the menu itself is made as it opens, its pictures at the first
+static void vc_load() {
+    wiiu::romfs_begin();
+    const std::vector<u8> data = read_whole("fs:/vol/content/vcmenu/data.lua", 0);
+    wiiu::romfs_end();
+    if (data.empty()) return;
+    vc_data.assign((const char *)data.data(), data.size());
+    vc_enabled = !wiiu::debug_flag("novcmenu");
+    GX2InitSampler(&vc_point, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_POINT);
+    GX2InitSampler(&vc_repeat, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_XY_FILTER_MODE_LINEAR);
+    LOG("[vcmenu] the DS Virtual Console menu: %u KB of data, in %s%s\n", (u32)(vc_data.size() >> 10), vc_language(), vc_enabled ? "" : " (off: novcmenu)");
+}
+
+// the menu made anew, from its start: its scripts begin with its opening animation
+static bool vc_open() {
+    delete vc_scene;
+    vc_scene = nullptr;
+    vc_closed = vc_relaunch = vc_options = false;
+    const OSTime t0 = OSGetSystemTime();
+    auto *scene = new vcmenu::Scene(vc_host);
+    if (!scene->load(vc_data, vc_language(), kernel::cfg_language())) {
+        LOG("[vcmenu] the DS Virtual Console menu couldn't start: %s\n", scene->error().c_str());
+        delete scene;
+        vc_enabled = false;  // the options menu from here on
+        return false;
+    }
+    vc_scene = scene;
+    static bool told;
+    if (!told) told = true, LOG("[vcmenu] made in %u ms: %u nodes, %u components\n", (u32)OSTicksToMilliseconds(OSGetSystemTime() - t0),
+                                (u32)scene->nodes.size(), (u32)scene->comps.size());
+    return true;
+}
+
+// A .tex (vcmenu.py: 'VCT1', then big-endian width, height, format, stored width and height, bytes; the rows top first) as a texture:
+// BC1 and BC3 as their blocks, two bytes a pixel as red and green read as luminance and alpha, four as RGBA. The rows go into a linear
+// surface, which the GPU copies into the texture in the tiled layout a Wii U's textures have (GX2CopySurface): a console stopped at the
+// menu's first look where Cemu had drawn it from linear ones (Senne, 2026-11-30). linear: what's to be freed once the copies are done.
+static bool vc_texture(const std::vector<u8> &b, GX2Texture &t, std::vector<void *> &linear) {
+    if (b.size() < 28 || memcmp(b.data(), "VCT1", 4)) return false;
+    u32 v[6];
+    for (int i = 0; i < 6; i++) v[i] = (u32)b[4 + i * 4] << 24 | (u32)b[5 + i * 4] << 16 | (u32)b[6 + i * 4] << 8 | b[7 + i * 4];
+    const u32 w = v[0], h = v[1], fmt = v[2], sw = v[3], sh = v[4], size = v[5];
+    if (b.size() < 28 + (size_t)size || !w || !h) return false;
+    memset(&t, 0, sizeof t);
+    GX2Surface &s = t.surface;
+    s.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+    s.width = sw;
+    s.height = sh;
+    s.depth = s.mipLevels = 1;
+    s.aa = GX2_AA_MODE1X;
+    s.use = GX2_SURFACE_USE_TEXTURE;
+    s.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+    t.viewNumMips = t.viewNumSlices = 1;
+    t.compMap = 0x00010203;
+    u32 row_bytes, rows, unit;  // a stored row's bytes, the rows, and an element's bytes (a block's for BC)
+    switch (fmt) {
+    case 0: s.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8, row_bytes = sw * 4, rows = sh, unit = 4; break;
+    case 1: s.format = GX2_SURFACE_FORMAT_UNORM_BC1, row_bytes = sw / 4 * 8, rows = sh / 4, unit = 8; break;
+    case 3: s.format = GX2_SURFACE_FORMAT_UNORM_BC3, row_bytes = sw / 4 * 16, rows = sh / 4, unit = 16; break;
+    case 8: s.format = GX2_SURFACE_FORMAT_UNORM_R8_G8, row_bytes = sw * 2, rows = sh, unit = 2, t.compMap = 0x00000001; break;  // L, L, L, A
+    default: return false;
+    }
+    if ((size_t)row_bytes * rows != size) return false;
+    GX2Surface lin = s;  // the rows as they come
+    GX2CalcSurfaceSizeAndAlignment(&lin);
+    lin.image = memalign(lin.alignment, lin.imageSize);
+    if (!lin.image) return false;
+    for (u32 y = 0; y < rows; y++) memcpy((u8 *)lin.image + (size_t)y * lin.pitch * unit, &b[28 + (size_t)y * row_bytes], row_bytes);
+    DCFlushRange(lin.image, lin.imageSize);
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, lin.image, lin.imageSize);
+    s.tileMode = GX2_TILE_MODE_DEFAULT;  // the texture, tiled
+    GX2CalcSurfaceSizeAndAlignment(&s);
+    GX2InitTextureRegs(&t);
+    s.image = memalign(s.alignment, s.imageSize);
+    if (!s.image) {
+        free(lin.image);
+        return false;
+    }
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, s.image, s.imageSize);
+    GX2CopySurface(&lin, 0, 0, &s, 0, 0);
+    linear.push_back(lin.image);
+    return true;
+}
+
+static bool vc_make_textures() {
+    if (vc_textures_tried) return !vc_tex.empty();
+    vc_textures_tried = true;
+    const OSTime t0 = OSGetSystemTime();
+    std::vector<GX2Texture> made(vc_scene->textures.size());
+    std::vector<void *> linear;
+    size_t bytes = 0;
+    bool ok = true;
+    for (size_t i = 0; i < made.size() && ok; i++) {
+        wiiu::romfs_begin();
+        const std::vector<u8> b = read_whole(("fs:/vol/content/vcmenu/" + vc_scene->textures[i].file).c_str(), 0);
+        wiiu::romfs_end();
+        bytes += b.size();
+        ok = vc_texture(b, made[i], linear);
+        if (!ok) LOG("[vcmenu] %s couldn't be made a texture\n", vc_scene->textures[i].file.c_str());
+    }
+    // the copies done, the linear rows go
+    restore_context();
+    state_lost = true;
+    draw_done();
+    for (void *p : linear) free(p);
+    if (!ok) {
+        for (auto &t : made)
+            if (t.surface.image) free(t.surface.image);
+        return false;
+    }
+    vc_tex = std::move(made);
+    LOG("[vcmenu] %u pictures, %u KB, in %u ms\n", (u32)vc_tex.size(), (u32)(bytes >> 10), (u32)OSTicksToMilliseconds(OSGetSystemTime() - t0));
+    return true;
+}
+
+static void draw_vcmenu_on(GX2ColorBuffer *cb, bool drc) {
+    const float W = (float)cb->surface.width, H = (float)cb->surface.height;
+    const u32 w = (u32)W, h = (u32)H;
+    GX2ClearColor(cb, 0, 0, 0, 1);  // the cameras clear to black
+    restore_context();
+    GX2SetColorBuffer(cb, GX2_RENDER_TARGET_0);
+    cur_color = nullptr;
+    begin_blit();
+    GX2SetColorControl(GX2_LOGIC_OP_COPY, 1, FALSE, TRUE);
+    GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA, GX2_BLEND_COMBINE_MODE_ADD, FALSE, GX2_BLEND_MODE_ONE,
+                       GX2_BLEND_MODE_ZERO, GX2_BLEND_COMBINE_MODE_ADD);
+    const auto whole = [&] {
+        GX2SetViewport(0, 0, W, H, 0, 1);
+        GX2SetScissor(0, 0, w, h);
+    };
+    whole();
+    const float none[4] = {0, 0, 0, 0};
+    vc_quads.clear();
+    vc_scene->draw(drc, W, H, none, none, vc_quads);
+    for (const vcmenu::Quad &q : vc_quads) {
+        set_blit_tint(q.r, q.g, q.b, q.a);
+        if (q.screen >= 0) {  // the game's last picture of that screen, as it shows it
+            const Screen &sc = menu_shot[q.screen];
+            const float x0 = std::max(0.0f, q.x0), y0 = std::max(0.0f, q.y0), x1 = std::min(W, q.x1), y1 = std::min(H, q.y1);
+            if (sc.tex && x1 - x0 >= 1 && y1 - y0 >= 1) draw_screen(sc, (u32)x0, (u32)y0, (u32)(x1 - x0), (u32)(y1 - y0));
+            whole();
+            continue;
+        }
+        if (q.texture < 0 || q.texture >= (int)vc_tex.size()) continue;
+        GX2SetPixelTexture(&vc_tex[q.texture], 0);
+        GX2SetPixelSampler(q.repeat ? &vc_repeat : q.linear ? &blit_sampler : &vc_point, 0);
+        draw_rect(w, h, q.x0, q.y0, q.x1, q.y1, q.u0, q.v0, q.u1, q.v1);
+    }
+    GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, cb->surface.image, cb->surface.imageSize);
+}
+
 static void draw_menu() {
     if(network_menu::active()) {draw_network_on(drc_cb);draw_network_on(tv_cb);tv_layout_shown=-1;state_lost=true;return;}
-    draw_menu_on(drc_cb);
-    draw_menu_on(tv_cb);
+    if (vc_enabled && vc_fresh) {
+        vc_fresh = false;
+        vc_open();
+    }
+    if (vc_enabled && vc_scene && vc_make_textures()) {
+        if (vc_options) {  // the options menu over it, which it waits for
+            draw_menu_on(drc_cb);
+            draw_menu_on(tv_cb);
+        } else {
+            vcmenu::Input in = vc_input;
+            if (vc_press_frames) in.buttons |= vc_pressed, vc_press_frames = vc_press_frames - 1;
+            static int told;  // each step of the first look, as it's reached: where a console that stops here stopped
+            if (told == 0) told = 1, LOG("[vcmenu] first look: the scripts' update\n");
+            vc_scene->update(1.0f / 60, in);
+            if (told == 1) told = 2, LOG("[vcmenu] first look: drawing on the GamePad\n");
+            draw_vcmenu_on(drc_cb, true);
+            if (told == 2) told = 3, LOG("[vcmenu] first look: drawing on the TV\n");
+            draw_vcmenu_on(tv_cb, false);
+            if (told == 3) told = 4, LOG("[vcmenu] first look: drawn\n");
+        }
+        if (vc_closed) {
+            if (vc_relaunch) menu_reset = true;
+            menu_is_open = false;
+        }
+    } else {
+        draw_menu_on(drc_cb);
+        draw_menu_on(tv_cb);
+    }
     tv_layout_shown = -1;  // once it closes, the TV is cleared before the game's next picture: the panel stood over the gaps between screens
     state_lost = true;
 }
@@ -7046,7 +7373,13 @@ bool gfx_set(const char *name, u32 v) {
         if (!v) vtx_drop_all = true;  // by the GPU thread, at its next flip
     } else if (!strcmp(name, "fillinside")) fill_inside = v;  // a fill fills the targets wholly inside it (gx2_memory_fill)
     else if (!strcmp(name, "lineargpu")) linear_on_gpu = v;  // texture copies out of linear surfaces on the GPU (linear_copy_on_gpu)
-    else if (!strcmp(name, "halfss")) half_ss = v;  // a target its transfer scales down is drawn at the smaller size (note_downscaled); from the next one made
+    else if (!strcmp(name, "vcmenu")) {  // the DS Virtual Console menu (1) or the options menu (0); 2 opens it (from the PC: "set vcmenu 2")
+        vc_enabled = v != 0 && !vc_data.empty();
+        if (v == 2 && !menu_open()) menu_input(0, true);
+    } else if (!strcmp(name, "vcpress")) {  // the menu's buttons held for 6 frames, as vcmenu::Input's bits (A 1, B 2, up 16, down 32, left 64, right 128)
+        vc_pressed = v;
+        vc_press_frames = 6;
+    } else if (!strcmp(name, "halfss")) half_ss = v;  // a target its transfer scales down is drawn at the smaller size (note_downscaled); from the next one made
     else if (!strcmp(name, "capfps")) cap_fps = v;  // the game's frames a second (frame_cap_wait); 0 for as fast as it goes
     else if (!strcmp(name, "gsshared")) g_gs_shared = v;  // geometry shader runs on two threads (vertex.cpp: gs_run_shared)
     else if (!strcmp(name, "indexcache") && v <= 3) index_range_experiment.store(v, std::memory_order_relaxed);

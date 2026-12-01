@@ -442,5 +442,15 @@
   "The builder needs the keys from your own 3DS to read it. Choose the folder with boot9.bin and seeddb.bin under 3DS keys, then pick the game again.": "De Builder heeft de sleutels van je eigen 3DS nodig om hem te lezen. Kies de map met boot9.bin en seeddb.bin bij 3DS-sleutels en kies de game daarna opnieuw.",
   "The game's art beside the GamePad's screens, in place of black": "De art van de game naast de GamePad-schermen, in plaats van zwart",
   "The game's art can't be used": "De art van de game kan niet gebruikt worden",
-  "There is no picture of it yet. Choose start-up art first, or a picture for the bezel.": "Er is nog geen afbeelding van. Kies eerst een opstartafbeelding, of een afbeelding voor de rand."
+  "There is no picture of it yet. Choose start-up art first, or a picture for the bezel.": "Er is nog geen afbeelding van. Kies eerst een opstartafbeelding, of een afbeelding voor de rand.",
+  "Virtual Console": "Virtual Console",
+  "Virtual Console: the Wii U's DS Virtual Console menu, from your own copy": "Virtual Console: het DS Virtual Console-menu van de Wii U, uit je eigen kopie",
+  "DS Virtual Console game": "DS Virtual Console-spel",
+  "Ready: made from your DS Virtual Console game before": "Klaar: eerder gemaakt uit je DS Virtual Console-spel",
+  "Not found. Choose the content folder of a DS Virtual Console game from your Wii U (copied with dumpling or FTP).": "Niet gevonden. Kies de map content van een DS Virtual Console-spel van je Wii U (gekopieerd met dumpling of FTP).",
+  "From {path}": "Uit {path}",
+  "Found: {path}": "Gevonden: {path}",
+  "Choose a DS Virtual Console game's content folder": "Kies de map content van een DS Virtual Console-spel",
+  "That isn't a DS Virtual Console game's folder": "Dat is geen map van een DS Virtual Console-spel",
+  "Choose the content folder of a DS Virtual Console game from your Wii U: it holds 0010, with data and assets in it.": "Kies de map content van een DS Virtual Console-spel van je Wii U: daarin staat 0010, met data en assets."
 }

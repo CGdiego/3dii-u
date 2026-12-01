@@ -8,6 +8,15 @@
 namespace audio {
 void shutdown();
 void pause(bool on);
+// The DS Virtual Console menu's sounds (audio_wiiu.cpp): a sound's channels each a big-endian 16-bit buffer of its own, in memory the
+// voices may read (64-byte aligned, flushed), kept for as long as it may play. Played over the game's sound, on the TV and the GamePad.
+struct MenuSound {
+    s16 *data[2] = {nullptr, nullptr};  // one, or left and right
+    u32 frames = 0, rate = 0;
+    int channels = 0;
+};
+void play_menu_sound(const MenuSound &s, float volume);
+void stop_menu_sounds();
 void menu_click();
 void report_output_timing();  // audio thread only; bounded queue/recovery summary
 }
@@ -105,6 +114,9 @@ bool menu_open();
 void menu_disable();  // a game built with the Builder's "In-game menu: Off" (content/no_menu)
 int game_speed();  // percent
 bool menu_wants_quit();
+bool menu_wants_reset();  // the DS Virtual Console menu's reset, or a restore point loaded: start the title again
+// (input thread) the GamePad as the DS Virtual Console menu reads it: what's held (VPAD_BUTTON_*), the sticks (-1 to 1, y up), a touch
+void menu_pad(u32 held, float lx, float ly, float rx, float ry, bool touch, u16 x, u16 y);
 void menu_quit_now();  // as choosing Quit there: a test route's "KEY quit", so a run in Cemu ends the way a player ends one
 // the game's software keyboard and Mii selector (GamePad pixels)
 void keyboard_input(u32 pressed, bool touch_began, u16 x, u16 y);
