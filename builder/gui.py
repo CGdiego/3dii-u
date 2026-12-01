@@ -488,6 +488,32 @@ def log(line):
         pass
 
 
+def main_graphics_card():
+    """(name, PCI vendor number) of the card that drives the main screen, read from Windows before Qt starts; ('', '') where it can't be
+    told. Qt draws through that card unless told otherwise."""
+    if not WIN:
+        return '', ''
+    import ctypes
+    from ctypes import wintypes
+
+    class DISPLAY_DEVICEW(ctypes.Structure):
+        _fields_ = [('cb', wintypes.DWORD), ('DeviceName', wintypes.WCHAR * 32), ('DeviceString', wintypes.WCHAR * 128),
+                    ('StateFlags', wintypes.DWORD), ('DeviceID', wintypes.WCHAR * 128), ('DeviceKey', wintypes.WCHAR * 128)]
+    try:
+        user32 = ctypes.WinDLL('user32')
+        for i in range(64):
+            d = DISPLAY_DEVICEW()
+            d.cb = ctypes.sizeof(d)
+            if not user32.EnumDisplayDevicesW(None, i, ctypes.byref(d), 0):
+                break
+            if d.StateFlags & 0x4:  # DISPLAY_DEVICE_PRIMARY_DEVICE
+                vendor = d.DeviceID.upper().split('VEN_', 1)[1][:4] if 'VEN_' in d.DeviceID.upper() else ''
+                return d.DeviceString, vendor
+    except (OSError, AttributeError, ValueError):
+        pass
+    return '', ''
+
+
 def graphics(st):
     """sets how Qt draws the window, before it starts, from the settings' mode; a variable the player set by hand is left as it is. The mode."""
     mode = st.get('graphics', 'auto')
@@ -551,10 +577,20 @@ def quiet_wine_color_profiles():
     return patched
 
 
+def drawn_mode(st):
+    """how this window is drawn: the settings' mode, or software where Qt was told so from outside (the safe-mode exe, app.py, or a
+    variable set by hand), which can't draw the effects"""
+    if os.environ.get('QT_QUICK_BACKEND') == 'software':
+        return 'software'
+    return st.get('graphics') if st.get('graphics') in GRAPHICS else 'auto'
+
+
 def starting_mode(st):
     """The settings for this start: a mode whose last start never drew its window (closed by hand, or it crashed) gives way to the next one,
-    and this start is marked as not drawn yet (App.windowShown clears it). Saved; returned."""
-    mode = st.get('graphics', 'auto') if st.get('graphics') in GRAPHICS else 'auto'
+    and this start is marked as not drawn yet (App.windowShown clears it). Saved; returned. Every card starts in automatic; a PC whose window
+    stays white has "3Dii U Builder (safe mode).exe" (app.py)."""
+    mode = st.get('graphics') if st.get('graphics') in GRAPHICS else 'auto'
+    st['graphics'] = mode
     if st.get('graphics_pending') == mode and mode != GRAPHICS[-1]:
         later = GRAPHICS[GRAPHICS.index(mode) + 1]
         log(f'the last start in {mode} drew nothing: now {later}')
@@ -564,6 +600,38 @@ def starting_mode(st):
     return st
 
 
+watchdog = None  # the open log file faulthandler writes into while the first frame is awaited
+
+
+def watch_start(seconds=15):
+    """If the window hasn't drawn its first frame after seconds, every thread's Python stack goes into window.log, from a thread of
+    faulthandler's own: it shows where a start hangs, even one stuck in a graphics driver. App.windowShown calls it off."""
+    global watchdog
+    import faulthandler
+    try:
+        watchdog = open(log_path(), 'a', encoding='utf-8')
+        watchdog.write(time.strftime('%Y-%m-%d %H:%M:%S ') + f'watching the start: a stack follows if no frame comes in {seconds} s\n')
+        watchdog.flush()
+        faulthandler.dump_traceback_later(seconds, repeat=False, file=watchdog)
+    except (OSError, ValueError, RuntimeError):
+        watchdog = None
+
+
+def watch_end():
+    global watchdog
+    import faulthandler
+    try:
+        faulthandler.cancel_dump_traceback_later()
+    except Exception:
+        pass
+    if watchdog:
+        try:
+            watchdog.close()
+        except OSError:
+            pass
+        watchdog = None
+
+
 def start_logging(qt, mode):
     """window.log from here on: what PC and which Qt, the mode, then every message of Qt's and an uncaught exception's traceback"""
     import platform
@@ -571,7 +639,7 @@ def start_logging(qt, mode):
     from PySide6.QtCore import qInstallMessageHandler, QtMsgType
     log(f'---- {APP} {VERSION} ({updater.own_tag() or "test build"}) on {platform.platform()}, Python {platform.python_version()}, '
         f'PySide6 {pyside}')
-    log(f'graphics: {mode}; ' + ', '.join(f'{k}={os.environ[k]}' for k in GRAPHICS_ENV if k in os.environ))
+    log(f'graphics: {drawn_mode({"graphics": mode})}; ' + ', '.join(f'{k}={os.environ[k]}' for k in GRAPHICS_ENV if k in os.environ))
     for screen in qt.screens():
         log(f'screen {screen.name()}: {screen.size().width()}x{screen.size().height()} at {screen.devicePixelRatio():g}x')
     kinds = {QtMsgType.QtDebugMsg: 'debug', QtMsgType.QtInfoMsg: 'info', QtMsgType.QtWarningMsg: 'warning', QtMsgType.QtCriticalMsg: 'error',
@@ -777,8 +845,8 @@ class App(QObject):
                        soundFx=self.st.get('sound_fx', True) is not False, soundMusic=self.st.get('sound_music', True) is not False,
                        fxVolume=int(self.st.get('fx_volume', 70)), musicVolume=int(self.st.get('music_volume', 35)), libraryList=self.st.get('library_list', True) is not False,
                        autoBezel=self.st.get('auto_bezel', False) is True, bezelUrl='',
-                       graphicsMode=self.st.get('graphics', 'auto') if self.st.get('graphics') in GRAPHICS else 'auto',
-                       liteGraphics=self.st.get('lite', False) is True or self.st.get('graphics') == 'software', graphicsPending='')
+                       graphicsMode=drawn_mode(self.st),
+                       liteGraphics=self.st.get('lite', False) is True or drawn_mode(self.st) == 'software', graphicsPending='')
         self.player = sounds.Player(os.path.join(os.path.dirname(settings_file()), 'sounds'))
         self.apply_sound()
         self.release, self.update_job, self.check_job, self.update_stop, self.shown, self.ask_again = None, None, None, threading.Event(), False, False
@@ -972,7 +1040,7 @@ class App(QObject):
         """light effects: no blur, no shadows, no drifting colour; for a slow or troublesome card"""
         self.st['lite'] = bool(on)
         save_settings(self.st)
-        self.set(liteGraphics=bool(on) or self._s['graphicsMode'] == 'software')
+        self.set(liteGraphics=bool(on) or drawn_mode(self.st) == 'software')
 
     @Slot()
     def restartApp(self):
@@ -2311,6 +2379,7 @@ class App(QObject):
         if self.st.pop('graphics_pending', None) is not None:  # the mode it was started in draws: kept
             save_settings(self.st)
         log('the window drew its first frame')
+        watch_end()
         try:  # create()'s connection to every frame: the first was the one wanted
             QObject.disconnect(self.frames)
         except Exception:  # started() must run whatever happens to the connection
@@ -2784,6 +2853,10 @@ def place(win):
 
 def create(argv=None):
     """the application, its window and the App behind it, not yet running"""
+    log(f'---- starting {APP} {VERSION} ({updater.own_tag() or "test build"})')  # before Qt: a start that hangs in it still shows here
+    card = main_graphics_card()
+    log(f'main graphics card: {card[0] or "unknown"} (vendor {card[1] or "?"})')
+    watch_start()
     mode = graphics(starting_mode(load_settings()))
     quieted = quiet_wine_color_profiles()  # before QApplication: its screens are read as it starts
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)

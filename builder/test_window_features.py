@@ -128,6 +128,20 @@ try:
     assert gui.starting_mode(st)['graphics'] == 'software', 'past the last mode'
     st = {'graphics': 'opengl'}
     assert gui.starting_mode(st)['graphics'] == 'opengl' and st['graphics_pending'] == 'opengl', 'a mode that drew was moved on'
+    kept_backend = os.environ.pop('QT_QUICK_BACKEND', None)
+    try:
+        assert gui.drawn_mode({'graphics': 'auto'}) == 'auto'
+        os.environ['QT_QUICK_BACKEND'] = 'software'  # as the safe-mode exe starts
+        assert gui.drawn_mode({'graphics': 'auto'}) == 'software', 'the safe-mode exe would draw effects it cannot'
+    finally:
+        os.environ.pop('QT_QUICK_BACKEND', None)
+        if kept_backend is not None:
+            os.environ['QT_QUICK_BACKEND'] = kept_backend
+    name, vendor = gui.main_graphics_card()
+    assert not gui.WIN or (name and len(vendor) == 4), (name, vendor)
+    gui.watch_start(60)
+    gui.watch_end()
+    assert gui.watchdog is None
     kept = dict(os.environ)
     try:
         for k in gui.GRAPHICS_ENV:

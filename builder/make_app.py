@@ -316,6 +316,9 @@ def main():
         f.write(readme)
     shutil.copyfile(os.path.join(HERE, 'app_notices.txt'), os.path.join(app, 'Third-party notices.txt'))
     shutil.copyfile(os.path.join(HERE, 'HOMEBREW_GUIDE.txt'), os.path.join(app, 'Homebrew import guide.txt'))
+    # the same app under a name of its own, which starts drawn without the graphics card's driver (app.py, SAFE_MODE): for a PC whose
+    # window stays white. The exe carries its code; the copy shares _internal and engine with it.
+    shutil.copy2(os.path.join(app, NAME + '.exe'), os.path.join(app, f'{NAME} (safe mode).exe'))
     import aroma_support
     module = os.environ.get('THREEDII_AROMA_MODULE')
     source = os.environ.get('THREEDII_AROMA_SOURCE')
