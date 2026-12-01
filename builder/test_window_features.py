@@ -43,6 +43,16 @@ try:
     faq, faq_nl = gui.faq_for('en'), gui.faq_for('nl')
     assert len(faq) == len(faq_nl) and faq != faq_nl, 'faq.nl.json has a different number of questions than faq.json'
     assert 'nl' in gui.ui_languages() and gui.ui_strings('en') == {} and gui.ui_strings('xx') == {}
+    # every other language: the same texts as Dutch, the same {holes}, a name of its own, and its help with as many questions
+    for code in gui.ui_languages():
+        if code in ('en', 'nl'):
+            continue
+        other = json.load(open(os.path.join(HERE, 'lang', code + '.json'), encoding='utf-8'))
+        assert set(other) == set(nl), f'lang/{code}.json: {sorted(set(nl) ^ set(other))[:5]}'
+        bad = sorted(k for k, v in other.items() if set(holes.findall(k)) != set(holes.findall(v)) or not v.strip())
+        assert not bad, f'lang/{code}.json: {bad}'
+        assert gui.LANGUAGE_NAMES.get(code), f'{code} has no name to show'
+        assert len(gui.faq_for(code)) == len(faq) and gui.faq_for(code) != faq, f'faq.{code}.json'
 
     state = gui.App()
     assert state.uiLanguage == 'en' and state.strings == {}

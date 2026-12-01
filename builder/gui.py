@@ -138,7 +138,8 @@ def save_settings(s):
 # ---- the window's languages: lang/<code>.json maps each English text of the window to its translation. A text missing there stays English,
 # so a translation can grow a piece at a time. "system" follows Windows' display language.
 LANG_DIR = os.path.join(HERE, 'lang')
-LANGUAGE_NAMES = {'en': 'English', 'nl': 'Nederlands'}
+LANGUAGE_NAMES = {'en': 'English', 'nl': 'Nederlands', 'fr': 'Français', 'es': 'Español', 'de': 'Deutsch',
+                  'ja': '日本語', 'zh': '简体中文', 'ko': '한국어'}
 
 
 def ui_languages():
