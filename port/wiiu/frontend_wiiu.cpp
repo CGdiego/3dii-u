@@ -576,6 +576,7 @@ static int hid_thread(int, void *) {
         cx = (s16)(sx * 156.0f);
         cy = (s16)(sy * 156.0f);
         const bool menu_was_open = wiiu::menu_open();
+        wiiu::menu_pad(pad_held, pad_x, pad_y, pad_rx, pad_ry, touch_was, px, py);
         if(wiiu::network_menu::active()) {
             static OSTime last_network_input;
             const auto now=OSGetSystemTime();
@@ -594,7 +595,7 @@ static int hid_thread(int, void *) {
             leaving = true;
             SYSLaunchMenu();
         }
-        if (!leaving && wiiu::menu_wants_restart()) {
+        if (!leaving && (wiiu::menu_wants_restart() || (wiiu::menu_wants_reset() && !wiiu::save_backup::requests.view().busy))) {  // (the VC menu's: a restore staged first)
             leaving = true;
             SYSRelaunchTitle(0, nullptr);
         }
@@ -888,6 +889,11 @@ static int card_thread(int, void *) {
             const bool ok = backup == wiiu::save_backup::Action::Export ? wiiu::save_backup::export_to_card(message) : wiiu::save_backup::stage_restore(message);
             LOG("[save backup] %s: %s\n", ok ? "done" : "not completed", message.c_str());
             wiiu::save_backup::requests.complete(message);
+        }
+        if (pass == 1 || backup == wiiu::save_backup::Action::Export) {  // the newest backup's date, for the DS Virtual Console menu (which draws, so never reads the card)
+            wiiu::fs_begin(0xC011);
+            wiiu::save_backup::note_newest();
+            wiiu::fs_end();
         }
         if (want_hang_dump) {
             const u32 seconds = want_hang_dump - 1;

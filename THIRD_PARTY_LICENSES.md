@@ -62,6 +62,7 @@ bundled with the Builder. A valid user-supplied archive takes precedence.
 | [PyInstaller](https://pyinstaller.org/) bootloader | 6.22.3 | PyInstaller Development Team; Giovanni Bajo; McMillan Enterprises, Inc. | GPL-2.0-or-later with the PyInstaller Bootloader Exception; run-time hooks Apache-2.0 | no (the exception covers bundling) | app (`3Dii U Builder.exe`) |
 | Microsoft Visual C++ and Universal C runtimes | as shipped with Python | Microsoft Corporation | Microsoft's redistribution terms for these runtime files | no | app (`VCRUNTIME140*.dll`, `ucrtbase.dll`, `api-ms-win-*.dll`) |
 | [woomïnstaller](https://github.com/shinyquagsire23/woominstaller)'s boot movie | as in its repository | shinyquagsire23 (Max Thomas) | LGPL-2.1 | yes (weak) | repository (`phase0/title*/meta/bootMovie.h264`); copied into every game's title |
+| [Lua](https://www.lua.org/) | 5.4.7 | Lua.org, PUC-Rio (R. Ierusalimschy, L. H. de Figueiredo, W. Celes) | MIT | no | repository (`third_party/lua`, its `src` folder without `lua.c` and `luac.c`); games (`port/wiiu/lua_all.cpp`: the DS Virtual Console menu's scripts and data) |
 
 ### Also in the app, unused by the build
 
@@ -473,6 +474,18 @@ DEALINGS IN THE SOFTWARE.
  * OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 ```
+
+### Lua
+
+Lua 5.4.7, from https://www.lua.org/ftp/lua-5.4.7.tar.gz (SHA-256 9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30, as lua.org lists it), unchanged.
+
+Copyright (C) 1994-2024 Lua.org, PUC-Rio.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### FFmpeg
 

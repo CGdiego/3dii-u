@@ -49,6 +49,7 @@ BUILD = os.environ.get('THREEDII_BUILD') or WORK
 BUILD_FILES = ('builder_work', 'build_win_builder', 'objcache')  # what it holds, all of it: build3ds puts objcache beside build_win_builder
 WORK_GAMES = os.path.join(BUILD, 'builder_work')
 ARCHIVES = os.path.join(WORK, 'system_archives') if WORK != ROOT else os.path.join(ROOT, 'games', 'system_archives')
+VC_MENU = os.path.join(WORK, 'vc_menu') if WORK != ROOT else os.path.join(ROOT, 'games', 'vc_menu')  # the player's DS Virtual Console menu (vcmenu.py)
 STAGES = [('Reading your game', 2), ('Decrypting', 8), ('Unpacking', 7), ('Finding the game\'s code', 2), ('Recompiling', 48), ('Shaders', 14),
           ('Making the title', 2), ('Packing the WUP', 10), ('Copying', 7)]
 
@@ -192,6 +193,25 @@ def valid_menu_shortcut(value):
             and set(buttons) != {'ZL', 'ZR'} and all(button in MENU_BUTTONS for button in buttons))
 
 
+def vc_menu(source, content):
+    """The DS Virtual Console's menu, from the player's own copy, into the title (content/vcmenu, which the game shows as its menu): made
+    into VC_MENU from the folder given, or from one found among the player's folders, once; a build after takes it from there."""
+    import vcmenu
+    source = source or (None if os.path.isfile(os.path.join(VC_MENU, 'data.lua')) else vcmenu.find())
+    if source:
+        if not vcmenu.menu_root(source):
+            fail(f'{source} holds no DS Virtual Console menu. Choose the content folder of a DS Virtual Console game from your Wii U.')
+        if not vcmenu.current(source, VC_MENU):
+            try:
+                vcmenu.pack(source, VC_MENU, lambda s: print(s, flush=True))
+            except (vcmenu.VcMenuError, OSError) as e:
+                fail(f"The DS Virtual Console menu couldn't be read: {e}")
+    if not os.path.isfile(os.path.join(VC_MENU, 'data.lua')):
+        return
+    shutil.copytree(VC_MENU, os.path.join(content, 'vcmenu'), ignore=shutil.ignore_patterns('source.txt'))
+    print("the in-game menu is the DS Virtual Console's, from your own copy", flush=True)
+
+
 def make_title(game_dir, out, info, art=None, icon_art=None, style='picture', released='', case_scan=False, pad_bezel=None, pad_art=None,
                boot_sound=None, screen_art=None, *, language=None, include_shaders=True):
     """the title every game gets, then its update, DLC and optional Download Play archive"""
@@ -314,6 +334,9 @@ def main():
     ap.add_argument('--pad-bezel', help="a picture (854x480, say) the GamePad shows where it shows no screen, a bezel or overlay; black otherwise")
     ap.add_argument('--pad-art', help="a picture of its own for the GamePad's start-up screen, shown as it is; the TV's otherwise")
     ap.add_argument('--boot-sound', help="the game's own start-up sound, a .btsnd (tools/make_boot_sound.py); the one for every game otherwise")
+    ap.add_argument('--vc-menu', metavar='FOLDER', help="a DS Virtual Console game's content folder, from your Wii U: its menu becomes the "
+                    "in-game menu (vcmenu.py). Kept for later builds; looked for in Downloads, Documents and Desktop otherwise")
+    ap.add_argument('--no-vc-menu', action='store_true', help="leave the DS Virtual Console menu out: the options menu, even with a folder found")
     ap.add_argument('--save', help="a 3DS save to pack in, which the game takes on the console (saves.py): Checkpoint's, JKSM's or an emulator's folder")
     menu = ap.add_mutually_exclusive_group()
     ap.add_argument('--menu-style', choices=('new', 'classic'), default='new', help='choose the in-game options layout when building code')
@@ -714,6 +737,8 @@ def build(a):
             saves.pack(a.save, os.path.join(out, 'title', 'content'))
         except (saves.SaveError, OSError) as e:
             fail(f"The 3DS save couldn't be packed in: {e}")
+    if not a.no_menu and not a.no_vc_menu:
+        vc_menu(a.vc_menu, os.path.join(out, 'title', 'content'))
     os.makedirs(os.path.join(out,'title','content'),exist_ok=True)
     with open(os.path.join(out,'title','content','menu_enabled.txt'),'w',encoding='ascii',newline='\n') as f:
         f.write('0\n' if a.no_menu else '1\n')

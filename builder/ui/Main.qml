@@ -1719,8 +1719,27 @@ ApplicationWindow {
                         OverlayShortcut { visible: app.gameMenu; enabled: !win.busy; builder: app }
                         SRow {
                             title: tr("Menu style"); visible: app.gameMenu
+                            sub: app.menuStyle === "vc" ? tr("Virtual Console: the Wii U's DS Virtual Console menu, from your own copy")
+                                 : app.menuStyle === "classic" ? tr("Classic") : tr("New")
                             Btn { compact: true; text: tr("New"); onClicked: app.setMenuStyle("new") }
                             Btn { compact: true; text: tr("Classic"); onClicked: app.setMenuStyle("classic") }
+                            Btn { compact: true; text: tr("Virtual Console"); onClicked: app.setMenuStyle("vc") }
+                        }
+                        SRow {
+                            title: tr("DS Virtual Console game"); visible: app.gameMenu && app.menuStyle === "vc"
+                            sub: app.vcMenuText
+                            dot: app.vcMenuReady ? "ok" : "bad"
+                            Btn { compact: true; text: tr("Folder"); enabled: !win.busy; accessibleName: "Choose a DS Virtual Console game's content folder"; onClicked: app.chooseVcMenu() }
+                        }
+                        Image {  // what the menu looks like, drawn from the player's own copy (vcmenu.preview)
+                            visible: app.gameMenu && app.menuStyle === "vc" && app.vcMenuPreview !== ""
+                            source: app.vcMenuPreview
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 480
+                            Layout.preferredHeight: width * 9 / 16
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true; mipmap: true; asynchronous: true; cache: false
+                            Accessible.name: "What the Virtual Console menu looks like"
                         }
                         SRow {
                             title: tr("Online Play")
