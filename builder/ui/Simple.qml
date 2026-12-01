@@ -300,6 +300,13 @@ ApplicationWindow {
                     Label { text: "In-game menu style:" }
                     RadioButton { text: "New"; checked: app.menuStyle === "new"; onClicked: app.setMenuStyle("new") }
                     RadioButton { text: "Classic"; checked: app.menuStyle === "classic"; onClicked: app.setMenuStyle("classic") }
+                    RadioButton { text: "Virtual Console"; checked: app.menuStyle === "vc"; onClicked: app.setMenuStyle("vc") }
+                }
+                RowLayout {
+                    visible: app.gameMenu && app.menuStyle === "vc"
+                    enabled: !win.busy
+                    Label { text: app.vcMenuText; Layout.maximumWidth: 420; elide: Text.ElideMiddle }
+                    Button { text: "Choose folder"; onClicked: app.chooseVcMenu() }
                 }
                 RowLayout {
                     visible: app.gameMenu

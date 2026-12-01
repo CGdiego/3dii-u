@@ -336,6 +336,7 @@ def main():
     ap.add_argument('--boot-sound', help="the game's own start-up sound, a .btsnd (tools/make_boot_sound.py); the one for every game otherwise")
     ap.add_argument('--vc-menu', metavar='FOLDER', help="a DS Virtual Console game's content folder, from your Wii U: its menu becomes the "
                     "in-game menu (vcmenu.py). Kept for later builds; looked for in Downloads, Documents and Desktop otherwise")
+    ap.add_argument('--no-vc-menu', action='store_true', help="leave the DS Virtual Console menu out: the options menu, even with a folder found")
     ap.add_argument('--save', help="a 3DS save to pack in, which the game takes on the console (saves.py): Checkpoint's, JKSM's or an emulator's folder")
     menu = ap.add_mutually_exclusive_group()
     ap.add_argument('--menu-style', choices=('new', 'classic'), default='new', help='choose the in-game options layout when building code')
@@ -736,7 +737,7 @@ def build(a):
             saves.pack(a.save, os.path.join(out, 'title', 'content'))
         except (saves.SaveError, OSError) as e:
             fail(f"The 3DS save couldn't be packed in: {e}")
-    if not a.no_menu:
+    if not a.no_menu and not a.no_vc_menu:
         vc_menu(a.vc_menu, os.path.join(out, 'title', 'content'))
     os.makedirs(os.path.join(out,'title','content'),exist_ok=True)
     with open(os.path.join(out,'title','content','menu_enabled.txt'),'w',encoding='ascii',newline='\n') as f:

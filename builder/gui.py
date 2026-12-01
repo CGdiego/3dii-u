@@ -491,6 +491,7 @@ class App(QObject):
     artKeySet, soundSet, artStyle = _p(bool, 'artKeySet'), _p(bool, 'soundSet'), _p(str, 'artStyle')
     gameMenu = _p(bool, 'gameMenu')
     menuStyle = _p(str, 'menuStyle')
+    vcMenuText, vcMenuReady = _p(str, 'vcMenuText'), _p(bool, 'vcMenuReady')  # the DS Virtual Console menu's folder, as the window says it
     menuShortcut = _p(str, 'menuShortcut')
     menuButtons = Property('QVariantList', lambda self: list(pipeline.MENU_BUTTONS), constant=True)
     gameLanguage = _p(str, 'gameLanguage')
@@ -564,7 +565,8 @@ class App(QObject):
         if type(saved_version) is not int or not 1 <= saved_version <= pipeline.wup_update.MAX_UPDATE_VERSION:
             saved_version = pipeline.wup_update.UPDATE_VERSION
         self._s = dict(wupBaseVersion=pipeline.wup_update.BASE_VERSION, wupUpdateVersion=saved_version, hasGame=False, gameName='', gameLanguage='', language='', languages=self.gameLanguages, maker='', badge='', known=False, icon='', meta='',
-                       menuStyle='classic' if self.st.get('menu_style') == 'classic' else 'new',
+                       menuStyle=self.st.get('menu_style') if self.st.get('menu_style') in ('classic', 'vc') else 'new',
+                       vcMenuText='', vcMenuReady=False,
                        menuShortcut=shortcut if pipeline.valid_menu_shortcut(shortcut) else '',
                        note='Pick one of your 3DS games to start. The builder reads its name and icon, and asks about its update and DLC.',
                        updateText='None', hasUpdate=False, dlcText='None', hasDlc=False, modText='None', hasMod=False, artText=NO_ART, hasArt=False, artUrl='', artOwn=False, iconText=NO_ART, hasIconArt=False, iconArtUrl='', tileUrl='', bezelText=NO_BEZEL, hasBezel=False, padArtText=NO_PAD_ART, hasPadArt=False, gameSoundText=NO_GAME_SOUND, hasGameSound=False, saveText=NO_SAVE, hasSave=False, artKeySet=bool(self.st.get('sgdb_key')), soundSet=os.path.isfile(BOOT_SOUND), artStyle=self.st.get('art_style', 'console'), gameMenu=self.st.get('game_menu', True) is not False, library=[], keysOk=False, keysNeeded=False, keysText='', otpOk=False,
@@ -603,6 +605,8 @@ class App(QObject):
         self.refresh_cards()
         self.refresh_files()
         self.refresh_build()
+        if self._s['menuStyle'] == 'vc':
+            self.vc_menu_status()
 
     def set(self, **kw):
         """new values for what the window shows: each one that changed tells the window, then `changed` says something did"""
@@ -697,11 +701,42 @@ class App(QObject):
 
     @Slot(str)
     def setMenuStyle(self, style):
-        if style not in ('new', 'classic'):
+        if style not in ('new', 'classic', 'vc'):
             return
         self.st['menu_style'] = style
         save_settings(self.st)
         self.set(menuStyle=style)
+        if style == 'vc':
+            self.vc_menu_status()
+
+    # The DS Virtual Console menu (menu style "vc"): from a DS Virtual Console game's content folder of the player's own Wii U, chosen here,
+    # or found among their folders; made once into the work folder (vcmenu.py) and packed into each game built after.
+    def vc_menu_status(self):
+        import vcmenu
+        chosen = self.st.get('vc_menu_folder') or ''
+        if chosen and vcmenu.menu_root(chosen):
+            text, ready = 'From ' + short(chosen, 60), True
+        elif os.path.isfile(os.path.join(pipeline.VC_MENU, 'data.lua')):
+            text, ready = 'Ready: made from your DS Virtual Console game before', True
+        else:
+            found = vcmenu.find()
+            text, ready = ('Found: ' + short(found, 60), True) if found else (
+                "Not found. Choose the content folder of a DS Virtual Console game from your Wii U (copied with dumpling or FTP).", False)
+        self.set(vcMenuText=self.translate(text), vcMenuReady=ready)
+
+    @Slot()
+    def chooseVcMenu(self):
+        import vcmenu
+        p = QFileDialog.getExistingDirectory(None, "Choose a DS Virtual Console game's content folder", self.st.get('vc_menu_folder', ''))
+        if not p:
+            return
+        if not vcmenu.menu_root(p):
+            self.tell("That isn't a DS Virtual Console game's folder",
+                      "Choose the content folder of a DS Virtual Console game from your Wii U: it holds 0010, with data and assets in it.", 'warn')
+            return
+        self.st['vc_menu_folder'] = p
+        save_settings(self.st)
+        self.vc_menu_status()
 
     @Slot(str)
     def setMenuShortcut(self, shortcut):
@@ -2265,6 +2300,11 @@ class App(QObject):
             argv += ['--save', self.save_in]
         if self._s['gameMenu'] and self._s['menuStyle'] == 'classic':
             argv += ['--menu-style', 'classic']
+        if self._s['gameMenu'] and self._s['menuStyle'] == 'vc':  # the folder chosen, or the one made before, or one found
+            if self.st.get('vc_menu_folder'):
+                argv += ['--vc-menu', self.st['vc_menu_folder']]
+        else:
+            argv += ['--no-vc-menu']
         if not self._s['gameMenu']:
             argv += ['--no-menu']
         elif self._s['menuShortcut']:
