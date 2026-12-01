@@ -601,13 +601,18 @@ def starting_mode(st):
 
 
 watchdog = None  # the open log file faulthandler writes into while the first frame is awaited
+first_frame = threading.Event()
 
 
 def watch_start(seconds=15):
     """If the window hasn't drawn its first frame after seconds, every thread's Python stack goes into window.log, from a thread of
-    faulthandler's own: it shows where a start hangs, even one stuck in a graphics driver. App.windowShown calls it off."""
+    faulthandler's own: it shows where a start hangs, even one stuck in a graphics driver. The main thread's native stack follows, sampled a
+    few times (nativestack.py): a start stuck inside Qt, in win.show() say, shows there in which function, and whether it waits or loops.
+    App.windowShown calls it off."""
     global watchdog
     import faulthandler
+    import nativestack
+    first_frame.clear()
     try:
         watchdog = open(log_path(), 'a', encoding='utf-8')
         watchdog.write(time.strftime('%Y-%m-%d %H:%M:%S ') + f'watching the start: a stack follows if no frame comes in {seconds} s\n')
@@ -615,11 +620,37 @@ def watch_start(seconds=15):
         faulthandler.dump_traceback_later(seconds, repeat=False, file=watchdog)
     except (OSError, ValueError, RuntimeError):
         watchdog = None
+    main = nativestack.open_current_thread()
+    if main:
+        threading.Thread(target=watch_native, args=(main, seconds + 1), daemon=True).start()
+
+
+def watch_native(main, seconds, samples=4):
+    """the main thread's native stack, after seconds without a first frame: the first sample whole, the later ones where they differ"""
+    import nativestack
+    if first_frame.wait(seconds):
+        return
+    last = None
+    for i in range(samples):
+        if first_frame.is_set():
+            return
+        try:
+            stack = nativestack.describe(main)
+        except Exception as e:  # a diagnosis never takes the app down
+            log(f'native stack could not be read: {e!r}')
+            return
+        if stack == last:
+            log(f'native stack of the main thread, sample {i + 1}: the same')
+        else:
+            log(f'native stack of the main thread, sample {i + 1}:\n' + '\n'.join('    ' + f for f in stack))
+        last = stack
+        time.sleep(1.5)
 
 
 def watch_end():
     global watchdog
     import faulthandler
+    first_frame.set()
     try:
         faulthandler.cancel_dump_traceback_later()
     except Exception:

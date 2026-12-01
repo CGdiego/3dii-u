@@ -142,6 +142,14 @@ try:
     gui.watch_start(60)
     gui.watch_end()
     assert gui.watchdog is None
+    import nativestack  # the watchdog's native stack: this thread's, read from another, names Python's DLL among its frames
+    import threading
+    if nativestack.usable():
+        here, got = nativestack.open_current_thread(), []
+        reader = threading.Thread(target=lambda: got.extend(nativestack.describe(here)))
+        reader.start()
+        reader.join()
+        assert any('python3' in f.lower() for f in got), got
     kept = dict(os.environ)
     try:
         for k in gui.GRAPHICS_ENV:
