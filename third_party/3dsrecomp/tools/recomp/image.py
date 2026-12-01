@@ -4,7 +4,7 @@ import json
 import os
 import struct
 
-from . import cro
+from . import cro, mono_aot
 
 
 class Segment:
@@ -39,6 +39,9 @@ class Image:
         self.entry = base
         self.volatile = set()  # words the loader patches at run time: never folded as constants
         self.extra_entries = []
+        self.cro_switches = {}
+        self.cro_imt_entries = set()
+        self.cro_finally_returns = set()
         self.index()
         self.cros = cro.load(gamedir)
         if self.cros and self.cros.mods:
@@ -71,6 +74,13 @@ class Image:
                 struct.pack_into('<I', s.data, a - s.addr, v)
         self.volatile = set(cs.volatile)
         self.extra_entries = cs.entry_points()
+        for m in cs.mods:
+            thunks, handlers, returns, switches = mono_aot.decode(self, m)
+            self.cro_imt_entries.update(thunks)
+            self.extra_entries.extend(handlers)
+            self.cro_finally_returns.update(returns)
+            self.cro_switches.update(switches)
+        self.extra_entries = sorted(set(self.extra_entries) | self.cro_imt_entries)
 
     def seg_of(self, a):
         k = bisect.bisect_right(self._starts, a) - 1

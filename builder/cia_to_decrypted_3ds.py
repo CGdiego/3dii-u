@@ -18,12 +18,14 @@ import tempfile
 
 try:
     from pyctr.type.cci import CCIReader
-    from pyctr.type.ncch import NCCHSection
-    import pyctr.crypto.seeddb as sdb
+    from pyctr.type.ncch import NCCHSection, NCCHSeedError
+    from pyctr.crypto.seeddb import MissingSeedError
 except ImportError:
     print("ERROR: 'pyctr' is not installed.")
     print("Run: pip install pyctr pycryptodome")
     sys.exit(1)
+
+SEED_ERRORS = (MissingSeedError, NCCHSeedError)
 
 # Default paths for makerom and key files
 KNOWN_MAKEROM_PATHS = [
@@ -65,7 +67,7 @@ def decrypt_in_place(out_3ds_path):
     """Step 2: full in-place partition decryption with pyctr (supporting SeedDB & 7.x/9.x keys)"""
     print("[2/3] Decrypting partitions (ExeFS, RomFS, ExHeader)...")
     try:
-        with CCIReader(out_3ds_path) as cci:
+        with open(out_3ds_path, "rb") as source, CCIReader(source) as cci:
             parts_to_decrypt = []
             for p_idx, ncch in cci.contents.items():
                 region = cci.sections[p_idx]
@@ -85,6 +87,8 @@ def decrypt_in_place(out_3ds_path):
                             break
                         out_f.write(data)
                         remaining -= len(data)
+    except SEED_ERRORS:
+        raise
     except Exception as e:
         print(f"[!] Decryption error: {e}")
         return False
@@ -94,7 +98,7 @@ def verify(out_3ds_path):
     """Step 3: verification"""
     print("[3/3] Verifying decrypted ROM integrity...")
     try:
-        with CCIReader(out_3ds_path) as cci:
+        with open(out_3ds_path, "rb") as source, CCIReader(source) as cci:
             ncch = cci.contents[0]
             with ncch.exefs.open(".code") as cf:
                 code_header = cf.read(16)
@@ -106,6 +110,8 @@ def verify(out_3ds_path):
                 print(f"  [+] RomFS Root:    {romfs_entries[:6]}")
             print("[SUCCESS] Fully decrypted and ready to play!")
             return True
+    except SEED_ERRORS:
+        raise
     except Exception as e:
         print(f"[!] Verification warning: {e}")
         return False
@@ -193,8 +199,11 @@ def main():
     print(f"Found {len(targets)} file(s) to process.")
     success_count = 0
     for f in targets:
-        if convert_and_decrypt(f, makerom_path=makerom):
-            success_count += 1
+        try:
+            if convert_and_decrypt(f, makerom_path=makerom):
+                success_count += 1
+        except SEED_ERRORS as e:
+            print(f"[!] Add seeddb.bin with the matching title seed to your 3DS key folder ({e}).")
 
     print(f"\nFinished: {success_count}/{len(targets)} files converted successfully.")
 

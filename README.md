@@ -82,6 +82,10 @@ retirement, PICA shader IF-stack handling, vertex shader register pressure, Y2R 
 [#45](https://github.com/J-Glitch2502/3dii-u/issues/45). The builder applies its shared frame to each game's own SMDH icon;
 a custom Wii U Menu icon still takes precedence.
 
+### Builder 2.0 contributors
+
+[creeper88-boy](https://github.com/creeper88-boy) created the [Builder redesign, Dutch localization and desktop features](https://github.com/J-Glitch2502/3dii-u/pull/110). [Clone-34242342 (Little_mac)](https://github.com/Clone-34242342) contributed the [Wii U networking, rendering, native update and Proton work](https://github.com/J-Glitch2502/3dii-u/pull/54).
+
 ## Working on it
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) explains how a dump becomes a WUP, and what each part of the code does.

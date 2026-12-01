@@ -176,6 +176,82 @@ int main(int argc, char **argv) {
     put(account / keep, "account extdata" + BYTES);
     put(account / overlap, BYTES);
 
+    if (scenario == "pending-import" || scenario == "bad-import-marker") {
+        const auto original = account / "title/savedata_old/main";
+        const auto pending = account / "title" / wiiu::save_import_pending;
+        const auto slot = pending / "00001000";
+        const auto other = root / "other-account/save/title/savedata/main";
+        put(original, "account data");
+        put(other, "another user");
+        if (scenario == "pending-import") {
+            put(slot, "old secure value");
+            require(wiiu::save_folder() == account_save, "an interrupted bundled import displaced the active account");
+            require(get(slot) == "old secure value", "selecting the account changed recovery metadata");
+        } else {
+            put(pending, "stale ordinary file");
+            bool stopped = false;
+            try {
+                wiiu::save_folder();
+            } catch (const SaveFatal &e) {
+                stopped = std::string(e.what()).find("Cannot read the save directory") != std::string::npos;
+            }
+            require(stopped && get(pending) == "stale ordinary file", "an invalid import marker was accepted or modified");
+        }
+        require(account_flushes == 0 && get(original) == "account data" && !fs::exists(account / main),
+                "save selection mutated the interrupted account save");
+        require(get(common / main) == "common data" + BYTES && get(other) == "another user",
+                "save selection mutated common storage or another account");
+        return 0;
+    }
+
+    if (scenario == "pending-checkpoint" || scenario == "bad-checkpoint-marker" || scenario == "empty-checkpoint-journal" ||
+        scenario == "secure-only" || scenario == "secure-only-old" || scenario == "bad-secure-slots") {
+        const std::string title = "0004000000086300";
+        const auto active = account / title, journal = active / ".checkpoint-restore", secure = active / "savedata.secure";
+        const auto common_live = common / title / "savedata/main", other = root / "other-account/save" / title / "savedata/main";
+        put(common_live, "legacy common");
+        put(other, "another user");
+        const std::string value(8, '\0');
+        if (scenario == "pending-checkpoint" || scenario == "bad-checkpoint-marker") {
+            const auto original = journal / "previous/savedata/main", incoming = journal / "next/savedata/main";
+            put(original, "account original");
+            put(incoming, "incoming backup");
+            put(journal / "owner", title + "\n");
+            if (scenario == "pending-checkpoint") {
+                put(journal / "ready", "3DIIU1\n" + title + "\n20261127-130000\n7 7 7\n");
+                require(wiiu::save_folder() == account_save, "an interrupted Checkpoint restore displaced the active account");
+            } else {
+                fs::create_directory(journal / "ready");
+                bool stopped = false;
+                try {
+                    wiiu::save_folder();
+                } catch (const SaveFatal &e) {
+                    stopped = std::string(e.what()).find("Cannot read the save directory") != std::string::npos;
+                }
+                require(stopped && fs::is_directory(journal / "ready"), "a wrong-type Checkpoint marker was accepted or modified");
+            }
+            require(get(original) == "account original" && get(incoming) == "incoming backup", "save discovery changed a restore journal");
+        } else if (scenario == "secure-only" || scenario == "secure-only-old") {
+            const auto slot = secure / (scenario == "secure-only" ? "00001000" : "00001000.old");
+            put(slot, value);
+            require(wiiu::save_folder() == account_save && get(slot) == value, "secure progress was overwritten from common storage");
+        } else {
+            if (scenario == "empty-checkpoint-journal") {
+                fs::create_directories(journal);
+            } else {
+                put(secure / "00001000", "short");
+                put(secure / "00001000.old", value);
+                put(secure / "00001000.tmp", value);
+            }
+            require(wiiu::save_folder() == account_save && account_flushes == 1 && get(active / "savedata/main") == "legacy common",
+                    "an empty journal or malformed slot was counted as account progress");
+        }
+        if (scenario != "empty-checkpoint-journal" && scenario != "bad-secure-slots")
+            require(account_flushes == 0 && !fs::exists(active / "savedata"), "account discovery imported common data over active progress");
+        require(get(common_live) == "legacy common" && get(other) == "another user", "save discovery mutated common storage or another account");
+        return 0;
+    }
+
     if (scenario.rfind("probe-", 0) == 0) {
         if (scenario == "probe-open" || scenario == "probe-no-account") bad_open = common;
         else if (scenario == "probe-increment") bad_increment = common;

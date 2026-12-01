@@ -1,4 +1,4 @@
-3Dii U Builder {version} (beta)
+3Dii U Builder {version}
 =========================
 
 3Dii U Builder turns your own 3DS game dumps into games you install on your Wii U. There's nothing else to install: this folder is the whole program.
@@ -8,7 +8,7 @@ WHAT YOU NEED
 
 - A Windows 10 or 11 PC (64-bit). While a game builds, drive C: needs about three times the game's size free.
 - Your 3DS game dump: a .3ds, .cci, .cia, .cxi or .app file, encrypted or decrypted. Its update and DLC too, if you want them in.
-- For encrypted dumps: boot9.bin and seeddb.bin from your own 3DS, from GodMode9. Put them in C:\Users\<you>\.3ds, or choose their folder in the builder.
+- For encrypted dumps: boot9.bin from your own 3DS, from GodMode9. Some encrypted titles also need their title seed in seeddb.bin. Use C:\Users\<you>\.3ds or choose your key folder in the Builder.
   - boot9.bin: open [M:] MEMORY VIRTUAL, highlight boot9.bin and press Y, then open [0:] SDCARD, press Y again and choose Copy.
   - seeddb.bin: press HOME, choose More..., then Build support files. It lands in gm9/out on the SD card.
   Each row under "Your Files" in the builder has an "Info" button with these steps, and the Help page's questions and answers have them too.
@@ -31,7 +31,7 @@ GETTING STARTED
 
 1. Unzip the whole "3Dii U Builder" folder to a short path such as C:\Games. Keep the engine folder next to the exe, and don't run it from inside the zip.
    If Windows says a path is too long while unzipping, or the builder says files are missing, unzip it again into a shorter folder.
-2. Open "3Dii U Builder.exe". This beta isn't signed, so Windows may say it "protected your PC": click "More info", then "Run anyway".
+2. Open "3Dii U Builder.exe". This build isn't signed, so Windows may say it "protected your PC": click "More info", then "Run anyway".
 3. Click the big "+" tile (or press Ctrl+O) and choose your dump. The builder then asks about the game's update, DLC and mods.
 4. Under "Your Files", each light turns cyan once the builder has that file.
 5. Under "Put it on", choose your SD card or a folder, then press "Build It!".
@@ -39,7 +39,9 @@ GETTING STARTED
    Big games take a while: the game's code is recompiled for the Wii U and its shaders are compiled ahead of time.
    The first build also compiles the builder's own runtime, so it takes a few minutes longer than the rest.
 6. Put the SD card in the Wii U and install the game with WUP Installer GX2.
-   If you installed an earlier build of the same game, delete it first (System Settings > Data Management), then install the new one. Deleting a game deletes its saves.
+   Keep the old game and save installed. If the new build has a different Wii U title ID, it installs separately and does not pick up the old save.
+   Back up the old save and transfer it with a Wii U save manager before removing the old install.
+   To update a matching 2.0 native WUP base, choose WUP update and supply the matching .base.json from that base build. Install the update on the same storage device as the base.
 
 
 WHICH GAMES WORK
@@ -47,7 +49,7 @@ WHICH GAMES WORK
 Open Games > Compatibility List. Choose "Plays on Wii U" for hardware playtests or "Plays in Cemu" for emulator playtests.
 The notes describe the tested edition, the sections played, and any known problems.
 
-- "Complete on Wii U" means the game was confirmed to play as expected on hardware.
+- "Complete on Wii U" means someone finished the game on a Wii U.
 - "Plays on Wii U" and "Plays in Cemu" describe gameplay on the named platform. Some games appear in both lists.
 - "Limited" means an earlier stage such as startup or setup was checked.
 - "Untested" means gameplay on that platform is unverified. Updates, DLC, and mods can change compatibility.
@@ -103,7 +105,7 @@ WHAT STAYS ON YOUR PC
   regions, if SteamGridDB doesn't know this one) and your key there, and nothing else; the key stays in the builder's settings on this PC.
 - A start-up sound is yours to add (Help page, "Art and sound"): choose a WAV file and every game you build plays it while it starts.
 - Choose two buttons under Overlay shortcut on the Help page, or on the Art and Sound tab in the simple window. The choice applies to new builds.
-  With Default selected, click the left stick or press ZL + ZR to open the in-game menu.
+  With Default selected, click the left stick to open the in-game menu.
 - The builder asks GitHub for the list of its releases, and downloads one from there only when you press "Update".
 
 UI and art design by syntcity.

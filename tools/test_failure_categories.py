@@ -105,6 +105,13 @@ def test_categories():
     assert not cp.route_checkpoint_reached(route, route[:stroke_command] + ['KEY quit'], stroke, complete_log)
     assert cp.route_checkpoint_reached(route, cp.until(route, seconds - 15) + ['KEY quit'], stroke, complete_log)
 
+    route = ['A 8', 'WAIT 30', 'A 8', 'WAIT 60']
+    early_log = '[live] command 2 starts (30 frames)\n'
+    complete_log = early_log + '[live] command 4 starts (60 frames)\n'
+    assert not cp.route_checkpoint_reached(route, route, 'A 8', early_log)
+    assert not cp.route_checkpoint_reached(route, route, 'WAIT 60', complete_log)
+    assert cp.route_checkpoint_reached(route, route, 'A 8', complete_log)
+
     print("test_failure_categories: ok")
 
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """check_ports.mark_built against made-up work folders in a temporary folder: test_mark_built.py"""
 import os
+from contextlib import redirect_stdout
+from io import StringIO
 import shutil
 import sys
 import tempfile
@@ -51,7 +53,8 @@ assert cp.built_from_dump('one_cold').out == (cold / 'out').as_posix()
 (cold / 'check_name.txt').write_text('one')
 assert cp.built_from_dump('one').out == title.parent.as_posix(), 'a warm check cannot use a stale cold marker'
 
-def check_cold_route(extra, expected):
+def check_cold_route(extra, expected, status="ok"):
+    output = StringIO()
     entry = {'game': 'synthetic.3ds', **extra}
     t = cp.Target('nsmb2_cold', '3d0007ae', cold.as_posix(), d)
     with (patch.object(sys, 'argv', ['check_ports.py', 'nsmb2', '--cold']),
@@ -59,7 +62,8 @@ def check_cold_route(extra, expected):
           patch.object(cp, 'build_port') as warm,
           patch.object(cp, 'build_from_dump', return_value=t) as build,
           patch.object(cp, 'built_from_dump', return_value=None),
-          patch.object(cp, 'judge', return_value=([], [])) as judge):
+          patch.object(cp, 'judge', return_value=([], [])) as judge,
+          redirect_stdout(output)):
         try:
             cp.main()
         except SystemExit as e:
@@ -67,8 +71,10 @@ def check_cold_route(extra, expected):
         warm.assert_not_called()
         build.assert_called_once_with('nsmb2_cold', entry, 'unused')
         assert judge.call_args.args[0].route == expected
+        assert output.getvalue().startswith(status), output.getvalue()
 
 check_cold_route({}, 'nsmb2')
 check_cold_route({'route': 'nsmb2_run'}, 'nsmb2_run')
+check_cold_route({'route': 'no_gameplay_route'}, 'no_gameplay_route', 'SMOKE')
 shutil.rmtree(d)
 print('mark_built: ok')

@@ -47,8 +47,13 @@ static int test_close(int);
 #define fstat test_fstat
 #define ftruncate test_ftruncate
 #define close test_close
+// The two production files normally declare the optional argument in separate TUs.
+#define direct_read test_direct_read
 #include "../third_party/3dsrecomp/runtime/services/fs.cpp"
+#undef direct_read
 #include "../port/wiiu/save_storage.cpp"
+
+namespace wiiu { bool ensure_save_capacity(const std::string &, u64) { return true; } }
 #undef close
 #undef ftruncate
 #undef fstat
@@ -84,8 +89,9 @@ void wiiu::fs_end() { storage_mutex.unlock(); }
 void wiiu::romfs_begin() { storage_mutex.lock(); }
 void wiiu::romfs_end() { storage_mutex.unlock(); }
 void wiiu::direct_read_open(const char *,int,u64) { assert(false); }
-bool wiiu::direct_read(void *,u32,u64) { assert(false);return false; }
-bool wiiu::fsa_direct_flush_quota(const char *) { return false; }
+bool wiiu::test_direct_read(void *,u32,u64,bool *) { assert(false);return false; }
+bool wiiu::av_timing_enabled() { return false; }
+bool wiiu::fsa_direct_flush_quota(const char *,int &) { return false; }
 void wiiu::fsa_direct_check_writes() {}
 
 namespace fs=std::filesystem;
@@ -102,7 +108,7 @@ static std::function<void()> while_reading;
 static std::function<void()> after_reading;
 static bool fail_read;
 static void opening_storage(u32 op) {
-    if(test_open && op==0x3802) { std::lock_guard lock(progress_mutex);open_waiting=true;progress_cv.notify_all(); }
+    if(test_open && (op==0x3802 || op==0x3803)) { std::lock_guard lock(progress_mutex);open_waiting=true;progress_cv.notify_all(); }
 }
 static void delayed(Delay kind) {
     if (delay!=kind) return;
@@ -168,7 +174,7 @@ static void scheduler_io(const fs::path &path,Delay operation) {
     ::close(file.fd);file.fd=-1;
     if(operation==Delay::Resize) assert(fs::file_size(path)==64);
 }
-static void scheduler_open(const fs::path &path) {
+static void scheduler_open(const fs::path &path, bool self_ncch = false) {
     using namespace kernel;
     put(path,"opened safely");FsUser user("fs:USER");archives[7]={4,path.parent_path().generic_string()};
     auto a=std::make_shared<Thread>(),b=std::make_shared<Thread>();a->id=1;b->id=2;a->priority=b->priority=0x30;
@@ -184,6 +190,7 @@ static void scheduler_open(const fs::path &path) {
         tls_thread=b.get();Lock lock(kmutex);b->cv.wait(lock,[&]{return running==b.get();});
         memset(gptr(0x1200),0,256);w32(0x1200,0x080E0080);w32(0x1204,7);IPC close(b.get(),0x1200,&lock);user.handle(close);
         assert(r32(0x1204)==0&&!archives.count(7));b->status=TStatus::WaitSleep;
+        if (self_ncch) g_missing_system_archive = 9;
         {std::lock_guard progress(progress_mutex);guest_parked=true;progress_cv.notify_all();}
         block_current(lock);
         b->status=TStatus::Dead;resume_thread(a.get());running=nullptr;schedule_async();
@@ -197,10 +204,21 @@ static void scheduler_open(const fs::path &path) {
     });
     std::shared_ptr<Session> opened;
     {
-        Lock lock(kmutex);memcpy(gptr(0x5200),"file",5);ipc_words(0x080201C2,{0,7,0,3,5,1,0,0,0x5200});
+        Lock lock(kmutex);
+        if (self_ncch) {
+            g_missing_system_archive = 7;
+            w32(0x5200, 2); memcpy(gptr(0x5204), "icon", 5);
+            ipc_words(0x08030204, {0,3,0,0,2,12,1,0,0,0,0,0x5200});
+        } else {
+            memcpy(gptr(0x5200),"file",5); ipc_words(0x080201C2,{0,7,0,3,5,1,0,0,0x5200});
+        }
         IPC ipc(a.get(),0x1000,&lock);user.handle(ipc);assert(r32(0x1004)==0&&!archives.count(7)&&checkpoint_done);
         opened=get<Session>(r32(0x100c));assert(opened);auto file=std::dynamic_pointer_cast<FileSession>(opened->service);
-        assert(file&&file->path==path.generic_string()&&file->held&&wiiu::save_file_size(*file->held)==13);
+        assert(file && file->path == path.generic_string());
+        if (self_ncch) {
+            assert(!file->held && file->gamedata && file->fd >= 0 && g_missing_system_archive == 9);
+            g_missing_system_archive = 0;
+        } else assert(file->held && wiiu::save_file_size(*file->held) == 13);
         close_handle(r32(0x100c));resume_thread(b.get());a->status=TStatus::WaitSleep;block_current(lock);a->status=TStatus::Dead;running=nullptr;
     }
     other.join();checkpoint.join();holder.join();test_open=false;threads.clear();tls_thread=nullptr;opened.reset();
@@ -347,6 +365,7 @@ int main(int argc,char **argv) {
     g_save_base=root.generic_string();g_game.program_id=0x0004000000001234;g_game.dir=root.generic_string();g_mem=(u8*)calloc(1,0x200000);assert(g_mem);
     scheduler_io(root/"write",Delay::Write);scheduler_io(root/"size",Delay::Size);scheduler_io(root/"resize",Delay::Resize);
     scheduler_open(root/"opening/file");
+    scheduler_open(fs::path(g_game.dir + EXEFS_PREFIX "icon.bin"), true);
     pending_writer_rename(root/"pending");
     kernel::FsUser user("fs:USER");const fs::path archive=root/"archive";fs::create_directory(archive);kernel::archives[1]={4,archive.generic_string()};
     memcpy(gptr(0x5000),"victim",7);memcpy(gptr(0x5100),"dest",5);
@@ -368,7 +387,8 @@ int main(int argc,char **argv) {
     put(victim,"file data");
     int lock_fd = -1;
     assert(_sopen_s(&lock_fd, victim.string().c_str(), O_RDONLY | O_BINARY, _SH_DENYRW, 0) == 0);
-    assert(delete_victim() == kernel::ERR_IO);
+    const u32 locked_file_result = delete_victim();
+    assert(locked_file_result == kernel::ERR_FS_IO || locked_file_result == kernel::ERR_FS_PERMISSION);
     ::close(lock_fd);
     assert(get(victim) == "file data");
     assert(delete_victim() == 0 && !fs::exists(victim));

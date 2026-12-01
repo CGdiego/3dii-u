@@ -40,6 +40,8 @@ def main():
         production += source[source.index('float *ring_constant;'):source.index('void ring_next_segment()')]
         production += function(source, 'const float *constant_vertex(')
     production += '\n' + cache + '\n' + function(source, 'void gx2_finish_list()')
+    if 'vtx_cache.try_emplace' in cache:
+        production = '#define VTX_REUSE_ADMISSION\n' + production
     if 'u32 vtx_list;' in cache:
         production = '#define VTX_LIST_GENERATION\n' + production
     (out / 'vertex_cache_production.inc').write_text(production)

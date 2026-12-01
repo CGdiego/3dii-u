@@ -15,9 +15,10 @@ using u16 = uint16_t;
 using u32 = uint32_t;
 using s32 = int32_t;
 using u64 = uint64_t;
-constexpr bool kMeasure = true;
+constexpr bool cpu_timing_enabled() { return true; }
 bool use_vtx_cache = true, vtx_drop_all, fail_alloc;
 u64 st_flips, hash_calls, hash_reads, flush_bytes, fill_calls, invalidated_attribute_bytes;
+[[maybe_unused]] constexpr u32 RING_SIZE = 24u << 20;
 std::vector<u8> ring(64u << 20);
 u32 ring_used;
 void *ring_alloc(u32 size, u32 align) {
@@ -78,6 +79,10 @@ int main(int argc, char **) {
 
     std::vector<u8> src(128);
     for (size_t i = 0; i < src.size(); i++) src[i] = (u8)i;
+#ifdef VTX_REUSE_ADMISSION
+    const u8 *streamed = copy(0x20001000, src.data());
+    assert(memcmp(streamed, src.data(), 64) == 0 && hash_calls == 0 && invalidated_attribute_bytes == 0);
+#endif
     const u8 *old = copy(0x20001000, src.data());
     assert(memcmp(old, src.data(), 64) == 0);
     assert(invalidated_attribute_bytes == 64);
@@ -117,6 +122,9 @@ int main(int argc, char **) {
     clear();
 #ifdef VTX_LIST_GENERATION
     vtx_list = 0;
+#ifdef VTX_REUSE_ADMISSION
+    copy(0x20001000, src.data());
+#endif
     const u8 *wrap_old = copy(0x20001000, src.data());
     copy(0x20002000, src.data() + 64);
     vtx_list = UINT32_MAX;
@@ -147,13 +155,48 @@ int main(int argc, char **) {
     assert(lo == 5 && hi == 12);
     clear();
     fail_alloc = true;
-    assert(memcmp(copy(0x20001000, src.data()), src.data(), 64) == 0 && vtx_cache.empty());
+    assert(memcmp(copy(0x20001000, src.data()), src.data(), 64) == 0);
+    assert(memcmp(copy(0x20001000, src.data()), src.data(), 64) == 0 && vtx_cache_size == 0);
     fail_alloc = false;
+    copy(0x20001000, src.data());
     copy(0x20001000, src.data());
     vtx_drop_all = true; vtx_cache_flip();
     assert(vtx_cache.empty() && !vtx_retired.empty());
     clear();
     puts("vertex cache: list reuse, unannounced writes, indices, overlap, retirement, fallback and cache off agree");
+
+    // A stream draws from a range once before the guest flushes and writes it again.
+    constexpr u32 streams = 237, stream_size = 384 * 32, flips = 16;
+    std::vector<u8> stream_source(stream_size, 0x56);
+    for (u32 flip = 0; flip < flips; flip++) {
+        stream_source[17] = (u8)flip;
+        for (u32 i = 0; i < streams; i++)
+            assert(copy(0x20000000 + i * stream_size, stream_source.data(), 384, 32)[17] == flip);
+        vtx_invalidate(0x20000000, streams * stream_size);
+        gx2_finish_list(); st_flips++; vtx_cache_flip();
+        ring_used = 0;
+    }
+    assert(st_vtx_hits == 0 && fill_calls == streams * flips && vtx_cache.empty());
+#ifdef VTX_REUSE_ADMISSION
+    assert(hash_reads == 0 && invalidated_attribute_bytes == 0 && vtx_retired.empty());
+    copy(0x20001000, src.data());
+    st_flips = (st_flips + 8) & ~7u;
+    vtx_cache_flip();
+    assert(vtx_cache.empty());  // unreferenced admission entries do not accumulate
+#endif
+    if (argc > 1)
+        printf("one-use geometry: %.3f MiB hashed/flip, %.3f MiB heap-allocated/flip\n",
+            hash_reads / (1048576.0 * flips), invalidated_attribute_bytes / (1048576.0 * flips));
+    clear();
+#ifdef VTX_REUSE_ADMISSION
+    std::vector<u8> large(6000 * 128, 0x39);
+    assert(copy(0x20001000, large.data(), 6000, 128)[17] == 0x39 && vtx_cache_size == large.size());
+    const u32 before_outline = ring_used;
+    vtx_cached(0x20002000, src.data(), 16, 4, 0x80, 64,
+        [](void *out, const u8 *from) { memcpy(out, from, 64); }, 64, false);
+    assert(vtx_cache_size == large.size() + 64 && ring_used == before_outline);
+    clear();
+#endif
 
     if (argc > 1) {
         // 256 arrays of 3000 16-byte vertices, four draws each: 46.9 MiB copied per list with cache off.

@@ -5,10 +5,41 @@
 #include "../service.h"
 #include "../settings.h"
 #include "services.h"
+#include <fstream>
+
+#ifdef __WIIU__
+#include <coreinit/time.h>
+#include <nn/act/client_cpp.h>
+#endif
 
 namespace kernel {
 
 int g_system_language = -1;
+
+u64 cfg_console_id() {
+    constexpr u64 legacy_id = 0x0000123456789ABCULL;
+#ifdef __WIIU__
+    // Prefer the device hash so CFG, UDS and Download Play agree across launches.
+    // Use a session identity when the account service cannot supply a device hash.
+    static const u64 session_id = [] {
+        alignas(u64) char device_hash[nn::act::DeviceHashSize]{};
+        if (nn::act::Initialize().IsSuccess()) {
+            const bool has_device_hash = nn::act::GetDeviceHash(device_hash).IsSuccess();
+            nn::act::Finalize();
+            if (has_device_hash) {
+                u64 id = 0;
+                for (unsigned char byte : device_hash) id = (id << 8) | byte;
+                if (id && id != legacy_id) return id;
+            }
+        }
+        const u64 id = static_cast<u64>(OSGetTime()) & 0x0000FFFFFFFFFFFFULL;
+        return id && id != legacy_id ? id : legacy_id + 1;
+    }();
+    return session_id;
+#else
+    return legacy_id;
+#endif
+}
 
 u32 cfg_languages() { return regions_languages(g_game.regions); }
 
@@ -75,7 +106,7 @@ static void fill_block(u32 id, u32 dst, u32 size) {
         break;
     case 0x00090000:  // console unique id
     case 0x00090001:
-        if (size >= 8) w64(dst, 0x0000123456789ABCull);
+        if (size >= 8) w64(dst, cfg_console_id());
         break;
     case 0x000A0000:  // user name
         put_utf16(dst, "Mario", std::min<u32>(size / 2, 10));
@@ -121,6 +152,7 @@ static void fill_block(u32 id, u32 dst, u32 size) {
 }
 
 struct Cfg : Service {
+    SERVICE_CHECKPOINT(Cfg)
     using Service::Service;
     void handle(IPC &ipc) override {
         switch (ipc.cmd()) {

@@ -7,22 +7,27 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 
 #include "audio/host.h"
 #include "audio_iface.h"
 #include "wiiu.h"
+#include "audio_ring.h"
 
 namespace {
 constexpr u32 RING = 8192;     // samples per channel
 constexpr u32 CUSHION = 1600;  // aimed distance from what plays to what is written: about 50 ms
 s16 *ring[2];
 AXVoice *voice[2];
+AXVoice *click_voice;
+alignas(64) s16 click_pcm[768];
 u32 write_pos;
 bool playing;
 bool initialized;
 std::atomic<float> gain{1.0f};
+u32 queue_min = RING, queue_max, wrapped_reads, low_recoveries, wrapped_recoveries;
 std::mutex output_mutex;
 
 void start_voices() {
@@ -53,6 +58,10 @@ void cleanup_locked() {
     voice[0] = voice[1] = nullptr;
     for (AXVoice *v : mine)
         if (v) AXFreeVoice(v);
+    if (click_voice) {
+        AXFreeVoice(click_voice);
+        click_voice = nullptr;
+    }
     if (initialized) AXQuit();
     initialized = false;
     for (s16 *&buffer : ring) {
@@ -160,9 +169,57 @@ void stop_menu_sounds() {
             AXVoiceEnd(voice);
         }
 }
+void menu_click() {
+    const float volume = gain.load(std::memory_order_relaxed);
+    if (volume <= 0) return;
+    std::unique_lock lock(output_mutex, std::try_to_lock);
+    if (!lock || !initialized) return;
+    if (!click_voice) {
+        click_voice = AXAcquireVoice(8, nullptr, nullptr);
+        if (!click_voice) return;
+        for (unsigned i = 0; i < std::size(click_pcm); ++i) {
+            const float x = (float)i / (std::size(click_pcm) - 1);
+            click_pcm[i] = (s16)(3800.0f * sinf(100.0f * x) * x * (1 - x) * (1 - x) * 6.75f);
+        }
+        DCFlushRange(click_pcm, sizeof click_pcm);
+    }
+    AXVoiceBegin(click_voice);
+    AXSetVoiceState(click_voice, AX_VOICE_STATE_STOPPED);
+    AXVoiceVeData ve{};
+    ve.volume = (u16)(0x8000 * volume);
+    AXSetVoiceVe(click_voice, &ve);
+    AXVoiceDeviceMixData mix[6]{};
+    mix[0].bus[0].volume = mix[1].bus[0].volume = 0x6000;
+    AXSetVoiceDeviceMix(click_voice, AX_DEVICE_TYPE_TV, 0, mix);
+    AXSetVoiceDeviceMix(click_voice, AX_DEVICE_TYPE_DRC, 0, mix);
+    AXVoiceOffsets off{};
+    off.dataType = AX_VOICE_FORMAT_LPCM16;
+    off.loopingEnabled = AX_VOICE_LOOP_DISABLED;
+    off.endOffset = std::size(click_pcm) - 1;
+    off.data = click_pcm;
+    AXSetVoiceOffsets(click_voice, &off);
+    AXSetVoiceSrcType(click_voice, AX_VOICE_SRC_TYPE_LINEAR);
+    AXSetVoiceSrcRatio(click_voice, 1.0f);
+    AXSetVoiceState(click_voice, AX_VOICE_STATE_PLAYING);
+    AXVoiceEnd(click_voice);
+}
+#ifdef RECOMP_RESUMABLE
+void checkpoint_clear_output() {
+    for (int c = 0; c < 2; c++) if (ring[c]) {
+        memset(ring[c], 0, RING * 2); DCFlushRange(ring[c], RING * 2);
+    }
+    write_pos = playing ? (play_pos() + CUSHION) % RING : CUSHION;
+}
+#endif
+
 // silence while the HOME Menu is up: the voices would otherwise repeat what's in the ring
 void pause(bool on) {
     std::lock_guard lock(output_mutex);
+    if (on && click_voice) {
+        AXVoiceBegin(click_voice);
+        AXSetVoiceState(click_voice, AX_VOICE_STATE_STOPPED);
+        AXVoiceEnd(click_voice);
+    }
     if (!playing || !voice[0] || !voice[1]) return;
     for (int c = 0; c < 2; c++) {
         AXVoiceBegin(voice[c]);
@@ -182,8 +239,10 @@ void host_output(const Sample *samples, size_t n) {
     if (!voice[0] || !voice[1]) return;
     if (playing) {
         // keep a steady distance: on an underrun or a pile-up, jump to where the cushion should be
-        const u32 distance = (write_pos + RING - play_pos()) % RING;
+        const u32 distance = audio_ring::distance(write_pos, play_pos(), RING);
         if (distance < 160 || distance > RING / 2) {
+            if (distance > RING / 2) wrapped_recoveries++;
+            else low_recoveries++;
             // what lies between the voices and the new place is old sound: silence, not a repeat of it
             for (int c = 0; c < 2; c++) {
                 memset(ring[c], 0, RING * 2);
@@ -213,7 +272,22 @@ void host_output(const Sample *samples, size_t n) {
 }
 int host_queued() {
     std::lock_guard lock(output_mutex);
-    return playing ? (int)((write_pos + RING - play_pos()) % RING) : -1;
+    if (!playing) return -1;
+    const u32 raw = audio_ring::distance(write_pos, play_pos(), RING);
+    const u32 ready = audio_ring::queued(raw, RING);
+    queue_min = std::min(queue_min, ready);
+    queue_max = std::max(queue_max, ready);
+    wrapped_reads += raw > RING / 2;
+    return (int)ready;
 }
 }  // namespace hle
+
+// Called only by the audio producer, outside its tick. No AX callback, net
+// thread, file write or cross-thread ring inspection is introduced.
+void report_output_timing() {
+    LOG("[audio-ring] queued min/max %u/%u samples; low recoveries %u, wrapped recoveries %u, wrapped observations %u\n",
+        queue_min == RING ? 0 : queue_min, queue_max, low_recoveries, wrapped_recoveries, wrapped_reads);
+    queue_min = RING;
+    queue_max = low_recoveries = wrapped_recoveries = wrapped_reads = 0;
+}
 }  // namespace audio

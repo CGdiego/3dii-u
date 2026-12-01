@@ -1,7 +1,9 @@
 // Allocator and GPU operations are observable stand-ins for surface lifetime and layout tests.
 #include "surface_readback.h"
 #include "scaled_copy.h"
+#include "memory_fills.h"
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -13,6 +15,8 @@ using u8 = uint8_t;
 struct Tex {
     u32 bytes, row_bytes;
     u32 slice[32], dirty_rows[4];
+    u32 addr = 0, fill_value = 0;
+    bool filled = false, fill_pending = false, dirty = false, maybe_dirty = false;
 };
 namespace kernel {
 struct FramebufferInfo {
@@ -65,7 +69,7 @@ struct Surface {
     u64 last_use = 0, drawn = 0, written_after = 0;
     bool gpu_newer = false, guest_newer = false, lcd_bottom = false, linear = false;
     bool copy = false, gpu_chain = false;
-    bool clear_pending = false, written_since_flush = false;
+    bool clear_pending = false, written_since_flush = false, first_use = false;
     surface_readback::Spans written;
     Texture tex;
     ColorBuffer cb{};
@@ -148,6 +152,16 @@ static void show_screen(int which, Texture *tex, bool flip, float lo, float hi, 
     shown_high = hi;
     shown_texture = tex;
 }
+static std::vector<std::unique_ptr<Tex>> textures;
+static std::vector<Fill> pending_fills;
+static MemoryFills memory_fills;
+static bool fill_inside = true;
+static std::array<u8, 16> fill_guest_bytes;
+static u32 fill_clears, fill_invalidations;
+static u8 *pptr(u32) { return fill_guest_bytes.data(); }
+static void apply_fill(Surface &, const Fill &) { ++fill_clears; }
+static void mark_textures(u32, u32, bool) { ++fill_invalidations; }
+
 #define free heap_free
 #include "surface_lifetime_production.inc"
 #undef free
@@ -351,6 +365,24 @@ static void reuse_latest_color() {
           "RGBA4444 reads the stored alpha again");
 }
 
+static void display_transfer_reuses_latest_color() {
+    reset();
+    auto *latest = append(1, false, false);
+    auto *older = append(1, false, false);
+    auto *depth = append(1);
+    latest->drawn = 9;
+    older->drawn = 8;
+    depth->fmt = 3;
+    latest->sy = older->sy = depth->sy = 2;
+    check(display_transfer_source(latest->addr, latest->w, latest->h, false, false) == latest,
+          "display transfer selects the latest color write even when its allocation is older");
+    latest->guest_newer = true;
+    check(display_transfer_source(latest->addr, latest->w, latest->h, false, false) == older,
+          "display transfer ignores stale GPU aliases");
+    check(display_transfer_source(latest->addr, latest->w, latest->h, false, true) == depth,
+          "the opt-in depth transfer retains its D24S8 source");
+}
+
 static void whole_tiled_copy() {
     reset();
     auto *src = append(1, false, false);
@@ -541,8 +573,30 @@ static void cover_fractional_copy_edges() {
     }
 }
 
+static void depth_fill_with_texture_alias() {
+    reset();
+    memory_fills = {};
+    fill_guest_bytes.fill(0);
+    fill_clears = fill_invalidations = 0;
+    gx2_skip_pass = false;
+    auto *large = append(1);
+    auto *small = append(1);
+    small->length = 8;
+    const u32 addr = large->addr, end = addr + large->bytes();
+    auto &texture = textures.emplace_back(std::make_unique<Tex>());
+    texture->addr = addr;
+    texture->bytes = large->bytes();
+    check(!gx2_memory_fill(addr, end, 0xffffffff, 0x201), "a depth-only clear also fills memory for a color texture alias");
+    fill_guest_bytes.fill(0xff);
+    memory_fills.written(addr, large->bytes());
+    check(gx2_memory_fill(addr, end, 0xffffffff, 0x201) && fill_clears == 4 && fill_invalidations == 1,
+          "the next depth clear keeps the identical guest texture and still clears both GPU targets");
+    textures.clear();
+}
+
 int main() {
     reuse_latest_color();
+    display_transfer_reuses_latest_color();
     whole_tiled_copy();
     keep_verified_texture_hash();
     locate_complete_lcd();
@@ -550,6 +604,7 @@ int main() {
     compose_selected_bottom_buffer();
     detect_cpu_lcd_frames();
     cover_fractional_copy_edges();
+    depth_fill_with_texture_alias();
     churn();
     pins_and_ownership();
     dirty_churn();

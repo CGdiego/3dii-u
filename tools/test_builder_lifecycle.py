@@ -1,5 +1,7 @@
 """Builder failure injection with synthetic inputs and real lock contention in a temporary workspace."""
 from contextlib import ExitStack, contextmanager
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -141,6 +143,9 @@ class Dump(SimpleNamespace):
 @contextmanager
 def fake_build(root, product='CTR-P-TEST', name='Synthetic Game', args=(), code='pass', shaders='pass', measure=False):
     with build_environment(root, run_args(root) + list(args)) as (engine, build), ExitStack() as stack:
+        defaults = Path('builder/multiplayer-defaults.json')
+        (engine / defaults.parent).mkdir(parents=True)
+        shutil.copyfile(ROOT / defaults, engine / defaults)
         script = engine / 'tools/win/build3ds.py'
         script.parent.mkdir(parents=True)
         script.with_name('gcc.exe').touch()
@@ -161,10 +166,22 @@ def build_shaders(*args): {shaders}
 ''')
         game = Dump(path='synthetic.3ds', kind='game', size=0, title_id=0x0004000000086300, unique=0x00086300,
                     product=product, name=name, encrypted=lambda: False, read_names=lambda: None, f=mock.Mock())
+        def make_title(game_dir, out, *args, **kwargs):
+            title = Path(out) / 'title'
+            for sub in ('code', 'meta', 'content'):
+                (title / sub).mkdir(parents=True, exist_ok=True)
+            (title / 'code/app.xml').write_bytes(b'<app><title_version>0000</title_version></app>')
+            (title / 'meta/meta.xml').write_bytes(b'<menu><title_version>0</title_version></menu>')
+            for name in ('code.bin', 'exheader.bin', 'romfs.bin', *pipeline.wup_update.SHADER_FILES[:2]):
+                (title / 'content' / name).write_bytes(b'synthetic')
+
+
+        stack.enter_context(mock.patch.object(pipeline, 'make_title', side_effect=make_title))
+        stack.enter_context(mock.patch.object(pipeline.wup_update, 'shader_contract', return_value='a' * 64))
         for owner, attr, result in (
                 (pipeline, 'profile_for', None), (pipeline.dumps, 'Dump', game),
                 (pipeline.dumps, 'have_system_archives', True), (pipeline.dumps, 'archives_named', []),
-                (pipeline.dumps, 'copy_dlp', None), (pipeline.mods, 'apply', None), (pipeline, 'make_title', None),
+                (pipeline.dumps, 'copy_dlp', None), (pipeline.mods, 'apply', None),
                 (pipeline.shaderlogs, 'restore', (0, 0)), (pipeline.shutil, 'disk_usage', mock.Mock(free=1 << 40)),
                 (pipeline.subprocess, 'run', subprocess.CompletedProcess([], 0, ''))):
             stack.enter_context(mock.patch.object(owner, attr, return_value=result))
@@ -216,8 +233,8 @@ class BuilderLifecycle(unittest.TestCase):
                 self.assertTrue(sentinel.is_file(), 'malformed product made extraction remove the build parent')
             self.assertEqual(sentinel.read_bytes(), b'synthetic sentinel')
             self.assertTrue((work / 'g_0004000000086300' / 'code.bin').is_file())
-            folder, = (self.root / 'output').iterdir()
-            self.assertEqual(folder.name, 'Game_0004000000086300')
+            self.assertEqual({p.name for p in (self.root / 'output').iterdir()},
+                             {'Game_0004000000086300_NativeWUP', 'Game_0004000000086300_NativeWUP.base.json', '3dii-u'})
 
     def test_workspace_lock_precedes_refresh_and_releases_on_exit(self):
         def child(mode):
@@ -511,10 +528,24 @@ class BuilderLifecycle(unittest.TestCase):
         (app_folder / (make_app.NAME + '.exe')).write_bytes(b'fake app')
         here = self.root / 'builder'
         here.mkdir()
-        for folder, names in ((here, ('compat.json', 'app_readme.txt', 'app_notices.txt')),
+        for folder, names in ((here, ('compat.json', 'app_readme.txt', 'app_notices.txt', 'HOMEBREW_GUIDE.txt')),
                               (self.root, ('LICENSE', 'THIRD_PARTY_LICENSES.md'))):
             for name in names:
                 (folder / name).write_text('{}')
+        catalog = self.root / 'tools/shader_observations'
+        name = 'games/synthetic/shader_logs/observation.bin'
+        observation = b'synthetic observation'
+        (catalog / name).parent.mkdir(parents=True)
+        (catalog / name).write_bytes(observation)
+        (catalog / 'manifest.json').write_text(json.dumps({'version': 1, 'files': {
+            name: {'bytes': len(observation), 'sha256': hashlib.sha256(observation).hexdigest()},
+        }}), encoding='utf-8')
+        loader = self.root / 'loader'
+        (loader / 'src').mkdir(parents=True)
+        (loader / 'src/DevBundlePaths.h').touch()
+        (loader / 'LICENSE').touch()
+        module = self.root / 'RPXLoadingModule.wms'
+        module.write_bytes(b'\x7fELF')
         version = '0.0'
         old = out / f'{make_app.NAME} {version} beta.zip'
         unrelated = out / 'another-release.zip'
@@ -532,6 +563,7 @@ class BuilderLifecycle(unittest.TestCase):
                                            'gui': SimpleNamespace(VERSION=version)}), \
              mock.patch.multiple(make_app, HERE=str(here), ROOT=str(self.root), OUT=str(out), WORK=str(self.root / 'work'),
                                  bundle_engine=install_engine, make_icon=mock.Mock(), version_resource=mock.Mock(), prune=lambda _: 0), \
+             mock.patch.dict(os.environ, THREEDII_AROMA_MODULE=str(module), THREEDII_AROMA_SOURCE=str(loader)), \
              mock.patch.object(sys, 'argv', ['make_app.py']):
             with mock.patch.object(make_app.shutil, 'make_archive', side_effect=OSError('no space')):
                 with self.assertRaisesRegex(OSError, 'no space'):
@@ -575,10 +607,10 @@ class BuilderLifecycle(unittest.TestCase):
         with fake_build(self.root, args=('--card', str(card))):
             pipeline.main()
         for base in (self.root / 'output', install):
-            self.assertEqual((base / 'Synthetic_Game' / '00000000.app').read_bytes(), b'completed')
+            self.assertEqual((base / 'Synthetic_Game_NativeWUP' / '00000000.app').read_bytes(), b'completed')
         self.assertEqual(old_probe.read_bytes(), b'existing file')
         self.assertFalse(list(install.glob('.3diiu-check-*')))
-        self.assertEqual({p.name for p in install.iterdir()}, {'Synthetic_Game', old_probe.name})
+        self.assertEqual({p.name for p in install.iterdir()}, {'Synthetic_Game_NativeWUP', 'Synthetic_Game_NativeWUP.base.json', old_probe.name})
 
     def test_unreadable_download_play_still_builds_the_main_game(self):
         error = pipeline.decrypt.DecryptError('pyctr could not decode from ascii')
@@ -586,7 +618,7 @@ class BuilderLifecycle(unittest.TestCase):
              mock.patch.object(pipeline.dumps, 'copy_dlp', side_effect=error):
             pipeline.main()
         log.assert_any_call(f'Warning: skipping unreadable optional Download Play data. {error}', flush=True)
-        self.assertEqual((self.root / 'output/Synthetic_Game/00000000.app').read_bytes(), b'completed')
+        self.assertEqual((self.root / 'output/Synthetic_Game_NativeWUP/00000000.app').read_bytes(), b'completed')
 
     def test_system_archive_decryption_error_names_the_input(self):
         error = pipeline.decrypt.DecryptError('pyctr could not decode from ascii')
@@ -595,7 +627,7 @@ class BuilderLifecycle(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 pipeline.main()
         log.assert_any_call(f'@error Could not decrypt the selected 3DS system files. {error}', flush=True)
-        self.assertFalse((self.root / 'output/Synthetic_Game').exists())
+        self.assertFalse((self.root / 'output/Synthetic_Game_NativeWUP').exists())
 
     def test_download_play_child_rejects_console_packaging(self):
         with fake_build(self.root, args=('--download-play-child', '0')), \

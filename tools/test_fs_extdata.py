@@ -1,4 +1,4 @@
-"""Synthetic IPC requests against the real extra-data filesystem service, with no game files."""
+"""Extra-data and secure-value IPC against the real filesystem service."""
 from pathlib import Path
 import subprocess
 import sys
@@ -17,3 +17,6 @@ subprocess.run([*b.HOST_CXX, '-std=c++20', '-O1', '-w', '-ffunction-sections', '
 with tempfile.TemporaryDirectory(prefix='3dii_extdata_') as directory:
     assert Path(directory).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
     subprocess.run([str(exe), directory], check=True)
+with tempfile.TemporaryDirectory(prefix='3dii_secure_values_') as directory:
+    for phase in ('write', 'reopen'):
+        subprocess.run([str(exe), directory, phase], check=True)

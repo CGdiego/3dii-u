@@ -180,7 +180,12 @@ class Dump:
     def encrypted(self):
         """whether this needs decrypt.py first: the CIA's layer or the NCCH's is still on"""
         try:
-            ncch(self.program_source())
+            if self.kind == 'dlc' and self.cia:
+                for i, (_, _, _, _, offset) in enumerate(self.cia.contents):
+                    if offset is not None:
+                        ncch(self.cia.content(i))
+            else:
+                ncch(self.program_source())
             return False
         except DumpError:
             return True
@@ -461,6 +466,25 @@ def archives_named(code):
 
 def have_system_archives(folder, required=ESSENTIAL_ARCHIVES):
     return all(os.path.isfile(p) and is_romfs(p) for p in (os.path.join(folder, t + '.romfs') for t in required))
+
+
+def install_system_fallbacks(out_dir, required, root=None):
+    """Supply redistributable archives only where a valid user copy is absent."""
+    bundled = {'0004009b00010402'}
+    root = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    installed = []
+    for tid in required:
+        if tid not in bundled: continue
+        dst = os.path.join(out_dir, tid + '.romfs')
+        if os.path.isfile(dst) and is_romfs(dst): continue
+        src = os.path.join(root, 'third_party', 'system_archives', tid + '.romfs')
+        if not os.path.isfile(src) or not is_romfs(src):
+            raise DumpError('The bundled open-source country list is missing or damaged. Reinstall the Builder.')
+        os.makedirs(out_dir, exist_ok=True)
+        shutil.copyfile(src, dst + '.part')
+        os.replace(dst + '.part', dst)
+        installed.append(tid)
+    return installed
 
 
 def nand_titles(folder):

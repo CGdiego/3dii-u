@@ -17,7 +17,8 @@ the other (pictures()), and so also when it draws nothing where a good run drew.
 the last run's pictures as a good run, for once they've been looked at (tools/contact_sheet.py lays them out, a sheet per game).
 A game also fails on a crash, code the translation missed, a vertex shader that wasn't compiled, a failed save flush, a save that formats itself twice, a save in common storage
 instead of the player's, or files not going straight to the file system. By default fragment misses and frame rates are reported, not judged.
---strict requires --measure and approved reference pictures; CPU shader fallback, fragment misses and missing execution counters also fail.
+--strict requires --measure, an explicit route and approved reference pictures. The generic startup check is a smoke test.
+CPU shader fallback, fragment misses and missing execution counters also fail in strict mode.
 This validates the exercised route, never complete gameplay or console performance. Shaders a run missed go to shader_logs, for the next build. Exit code 0 if all passed.
 --cold checks what a tester gets from a game nobody has built before: sources.json's games built with none of this PC's lists of their code and
 shaders (pipeline.py --cold), run the same way and held to the usual builds' good pictures. The usual check passed for weeks while testers' games,
@@ -42,7 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
 from dvlb_to_log import log_spans
-from test_routes import GENERIC, ROUTE_CHECKPOINTS, ROUTES
+from test_routes import GENERIC, ROUTE_CHECKPOINTS, ROUTE_GAMEPLAY_MODULES, ROUTES
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\', '/')
 CEMU = ROOT + '/build_win/cemu'
@@ -135,7 +136,7 @@ def categorize_fault(fault: str) -> str:
     if 'save flush failed' in m or 'formatted the save again' in m or 'saved in common storage' in m:
         return 'save failure'
     if ('nothing drawn' in m or 'no pictures of the' in m or 'insufficient visual coverage' in m or
-            'unverified rendering' in m or
+            'unverified rendering' in m or 'gameplay coverage' in m or
             'no new drawing while the guest stayed busy' in m or 'route ended before completing' in m or
             'design strokes missing' in m or 'unreadable' in m or
             'pictures not compared' in m or 'invalid reference pictures' in m):
@@ -452,9 +453,9 @@ def until(lines, seconds):
 
 
 def route_checkpoint_reached(route, script, action, text):
-    index = route.index(action)
-    # Starting the planned next command proves the previous input was released.
-    return (script[index:index + 2] == route[index:index + 2] and
+    index = len(route) - 1 - route[::-1].index(action)
+    # Starting the planned command after the last occurrence proves the route completed the repeated inputs.
+    return (index + 1 < len(route) and script[index:index + 2] == route[index:index + 2] and
             re.search(rf'\[live\] command {index + 2} starts \(', text) is not None)
 
 
@@ -557,12 +558,17 @@ def judge(t, seconds, flags, measured=False):
 
 def judge_runs(t, seconds, flags, measured, scratch):
     faults, notes = [], []
+    route_name = t.route or t.name
+    route = ROUTES.get(route_name, GENERIC)
+    if route is GENERIC:
+        if STRICT:
+            return ['gameplay coverage requires an explicit route'], []
+        notes.append('startup smoke check only')
+    gameplay_module = ROUTE_GAMEPLAY_MODULES.get(route_name)
     d = t.common
     if t.save:
         shutil.copytree(t.save, t.player + '/save')
     os.makedirs(d)
-    route_name = t.route or t.name
-    route = ROUTES.get(route_name, GENERIC)
     checkpoint = ROUTE_CHECKPOINTS.get(route_name)
     for flag in ['cemu'] + flags:  # cemu: the runtime's word that it isn't a console running it (gx2_backend.cpp); name=text for a file with something in it
         with open(f'{d}/{flag.split("=")[0]}', 'w') as f:
@@ -629,6 +635,8 @@ def judge_runs(t, seconds, flags, measured, scratch):
             faults.append(f'{name}: {fault}')
         if name != 'restart' and checkpoint and not route_checkpoint_reached(route, script, checkpoint[0], text):
             faults.append(f'{name}: route ended before completing its required input: {checkpoint[0]}')
+        if name != 'restart' and gameplay_module and f'[ldr:ro] loaded {gameplay_module} at ' not in text:
+            faults.append(f'{name}: gameplay coverage never reached {gameplay_module}')
         for k, v in t.env.items():
             if f'[test] {k} is {v}' not in text or (k == 'RECOMP_ROMFS_SWAP' and '[fs] romfs swap' not in text):
                 faults.append(f'{name}: {k} did not take: this is not the scene')
@@ -794,11 +802,14 @@ def main():
             continue
         if isinstance(t, str):
             faults, notes = [t], []
+            status = 'FAIL'
         else:
-            seconds = args.seconds if args.seconds is not None else ROUTE_CHECKPOINTS.get(t.route or t.name, ('', 200))[1]
+            route_name = t.route or t.name
+            seconds = args.seconds if args.seconds is not None else ROUTE_CHECKPOINTS.get(route_name, ('', 200))[1]
             faults, notes = judge(t, seconds, args.flag, args.measure)
+            status = 'FAIL' if faults else 'SMOKE' if route_name not in ROUTES else 'ok  '
         bad += bool(faults)
-        print(f'{"FAIL" if faults else "ok  "} {game} ({int(time.time() - started)} s): ' + '; '.join(notes), flush=True)
+        print(f'{status} {game} ({int(time.time() - started)} s): ' + '; '.join(notes), flush=True)
         for f in faults:
             cat = categorize_fault(f)
             game_gaps.setdefault(cat, set()).add(game)

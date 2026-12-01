@@ -301,3 +301,11 @@ Cemu is good for fast checks, but it differs from a console in ways that matter:
   so the runtime keeps it at zero. The DSP HLE never starts a frame before the game has finished with the last one.
 - **PC frame numbers aren't real time.** Under load, the same screen arrives many frames later, so judge a PC run by
   its pictures.
+
+### Optional Wii U RomFS streaming hints
+
+For a staged Mario Kart 7 title, run `python3 tools/mk7_romfs_hints.py PATH_TO_CONTENT --read-ahead` before packaging. The tool indexes the staged level-3 `romfs.bin` and writes course-specific offsets for the normal and final-lap streams. Generate the hints from the exact image being packaged. Rebuild the hints when that image changes.
+
+On Wii U the course loader queues both versions and reads them in the background. The optional `per-file-read-ahead` marker enables six 256 KiB windows. A cache miss follows the normal storage path. The runtime also accepts an optional `romfs-warm-ranges.txt` for profiling, with sorted hexadecimal offset/length pairs and a 24 MiB budget. Those ranges must come from the exact staged image. The Builder does not enable these options by default.
+
+With A/V timing enabled, slow RomFS reads report time acquiring the file-service lock separately from time spent in the read path.

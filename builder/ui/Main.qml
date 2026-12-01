@@ -1,8 +1,12 @@
-// The 3Dii U Builder window. `app` (gui.py's App) holds what it shows and does what its buttons ask; `T` is the theme: fonts, and a light and a dark set of colours.
-// The Wii U Menu's look: grey glass cards with a curved gloss, pill buttons, status lights. Everything is laid out on a 1280x720 surface scaled to the window,
-// so the picture is the same at any size; questions come up inside the window.
+// The 3Dii U Builder window, 2.0. `app` (gui.py's App) holds what it shows and does what its buttons ask; `T` is the theme: fonts, and the
+// light and dark colours of this window under T.modern. A console launcher's look: soft colour behind frosted glass, a bar on top with the page
+// and the time, a dock of the pages at the bottom, and a ring of colour round what's chosen. Pages: your games (the library), the open game,
+// builds (the running one, the queue and the history), the compatibility list, settings and help. It plays a click for what's pressed and
+// an ambient loop behind it (sounds.py), each switched in Settings. The layout follows the window's size; questions come up inside the window.
+// Every text the window shows goes through tr(), which looks it up in app.strings (lang/<code>.json): missing ones stay English.
 import QtQuick
 import QtQuick.Window
+import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import QtQuick.Effects
 
@@ -15,428 +19,383 @@ ApplicationWindow {
     visible: false  // gui.run() sizes it to its screen and shows it, so a check can load it unseen
     title: "3Dii U Builder"
     font.family: T.font
-    font.letterSpacing: 0.8  // the design's lettering is wider than Segoe UI's
+    color: pal.bgBottom
 
-    readonly property var pal: app.dark ? T.dark : T.light
-    readonly property real s: Math.min(width / 1280, height / 720)
-    // device pixels per design pixel, what layers render at to stay sharp: at most 2 (memory on old integrated GPUs), in half steps so a
-    // resize reallocates them a few times, not at every pixel
-    readonly property real px: Math.min(2, Math.ceil(s * Screen.devicePixelRatio * 2) / 2)
-    readonly property bool blocked: dialogLayer.visible || cardMenu.visible || artMenu.visible  // the shortcuts wait while a dialog or a menu is open
-    property string page: "build"
+    readonly property var pal: app.dark ? T.modern.dark : T.modern.light
+    readonly property bool blocked: dialogLayer.visible  // the shortcuts and the pages wait while a question is open
+    property string page: "games"
+    onPageChanged: app.playSound("page")
     readonly property bool restarting: app.updateState === "restarting"
     readonly property bool busy: app.building || app.queueRunning || restarting  // the game controls wait while a build runs or the new version starts
     property bool showLog: false
     property int openFaq: -1
+    readonly property bool narrow: width < 1100
+    readonly property bool missingFiles: !app.otpOk || !app.sysOk || (app.keysNeeded && !app.keysOk)
     property Item lastFocus: null
     onActiveFocusItemChanged: if (activeFocusItem && !blocked) lastFocus = activeFocusItem
     onBlockedChanged: if (!blocked) Qt.callLater(() => { if (lastFocus && lastFocus.visible && lastFocus.enabled) lastFocus.forceActiveFocus() })
-    // the page's first control is one Tab away after a page change
-    onPageChanged: Qt.callLater(() => (page === "build" ? buildStart : page === "games" ? gamesStart : helpStart).forceActiveFocus())
 
-    color: pal.pageBottom
-    background: Rectangle {
-        gradient: Gradient {
-            GradientStop { position: 0; color: pal.pageTop }
-            GradientStop { position: 1; color: pal.pageBottom }
-        }
+    // a build that starts shows itself; a build with nowhere to go shows where to choose it
+    readonly property bool building: app.building
+    onBuildingChanged: if (building) page = "builds"
+    Connections {
+        target: app
+        function onDestWanted() { win.page = "game"; gamePage.tab = "dest" }
     }
 
-    function mix(a, b, t) {
-        a = Qt.color(a); b = Qt.color(b)
-        return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1)
-    }
-    function stageTone(i) { return i < app.stage ? "green" : i === app.stage ? (app.failed ? "red" : "cyan") : "grey" }  // done, now, to come
+    function tr(s) { const t = app.strings[s]; return t ? t : s }
+    function statusTone(st) { return st === "Complete" || st === "Plays" ? "ok" : st === "Limited" ? "warn" : "idle" }
+    function stTr(st) { return tr(st) }
+    readonly property var pages_: [
+        { id: "games", label: tr("Your games"), glyph: "▦" },
+        { id: "game", label: app.hasGame ? app.gameName : tr("Build a game"), glyph: "+" },
+        { id: "builds", label: tr("Builds"), glyph: "▶" },
+        { id: "compat", label: tr("Compatibility"), glyph: "✓" },
+        { id: "settings", label: tr("Settings"), glyph: "≡" },
+        { id: "help", label: tr("Help"), glyph: "?" }
+    ]
+    readonly property string pageTitle: (pages_.find(p => p.id === page) || pages_[0]).label
 
     // ---------------------------------------------------------------- pieces
-    // rounded glass: a base with a lighter top whose lower edge bulges down in the middle, and a soft shadow; `content` sits under the gloss.
-    // A rim (the big tile) makes it a block of glass: a lighter edge all round, the face inset in it, the gloss's edge feathered over `feather` layers
-    component GlassFace: Item {
-        id: gf
-        default property alias content: inner.data
-        property real radius: 36
-        property color base: pal.card
-        property color gloss: pal.gloss
-        property real glossOpacity: 1
-        property real glossEdge: 85
-        property real bulge: 42
-        property bool shadow: true
-        property real shadowOffset: 5
-        property real rim: 0
-        property color rimColor: pal.tileRim
-        property color rimEdge: pal.tileEdge
-        property int feather: 1
-        readonly property real r: Math.max(0, radius - rim * 0.6)  // the face's own corner, inside the rim
-        readonly property real fw: width - 2 * rim
-        readonly property real edge: Math.min(glossEdge, height - radius)
-        MultiEffect {
-            source: outer
-            anchors.fill: outer
-            visible: gf.shadow
-            shadowEnabled: true
-            shadowColor: pal.shadow
-            shadowBlur: gf.rim > 0 ? 1 : 0.6
-            shadowVerticalOffset: gf.shadowOffset
-            blurMax: gf.rim > 0 ? 36 : 20
-        }
-        Rectangle {
-            id: outer
-            anchors.fill: parent
-            radius: gf.radius
-            color: gf.base
-            gradient: gf.rim > 0 ? rimFill : null
-            Gradient {
-                id: rimFill
-                GradientStop { position: 0; color: Qt.lighter(gf.rimColor, 1.03) }
-                GradientStop { position: 1; color: gf.rimColor }
-            }
-        }
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: gf.rim
-            visible: gf.rim > 0
-            radius: gf.r
-            color: gf.base
-            border.color: gf.rimEdge
-            border.width: 1.5
-        }
-        Item { id: inner; anchors.fill: parent }
-        Repeater {
-            model: gf.feather
-            Item {
-                id: layer
-                x: gf.rim; y: gf.rim
-                width: gf.fw; height: gf.height - 2 * gf.rim
-                // stacked layers whose edges step down a few pixels: together they reach glossOpacity, and their edge fades
-                opacity: 1 - Math.pow(1 - gf.glossOpacity, 1 / gf.feather)
-                // plain rounded rectangles, not a Shape: no texture to keep per card, and colours follow the theme at once
-                // (Qt 6.12's Shape renderers left the gloss out or kept its old colour after some state changes)
-                readonly property real e: gf.edge - gf.rim + index * 3  // where the curve meets the sides
-                readonly property real b: Math.max(1, gf.bulge)
-                readonly property real big: (width * width / 4 + b * b) / (2 * b)  // the circle whose arc is the curve: width wide, b deep
-                Item {
-                    width: layer.width; height: gf.r
-                    clip: true
-                    Rectangle { width: layer.width; height: 2 * gf.r + 1; radius: gf.r; color: gf.gloss }
-                }
-                Item {
-                    y: gf.r
-                    width: layer.width; height: layer.e + layer.b - gf.r
-                    clip: true
-                    Rectangle { x: layer.width / 2 - layer.big; y: layer.e + layer.b - gf.r - 2 * layer.big; width: 2 * layer.big; height: width; radius: layer.big; color: gf.gloss }
-                }
-            }
-        }
-    }
-
-    // what makes a control pressable: the mouse, Tab focus, Return and Space, a cyan ring when it has focus, and a name for screen readers
+    // what makes a control pressable: the mouse, Tab focus, Return and Space, a ring when it has focus, a name for screen readers, and a click
     component Hit: MouseArea {
         id: h
         property string name
         property string description
-        property real ringRadius: 14
+        property real ringRadius: 10
         property int role: Accessible.Button
         property bool checked: false
+        property string sound: "select"
         signal activated
+        function press() { if (h.sound) app.playSound(h.sound); h.activated() }
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         activeFocusOnTab: enabled
-        onClicked: h.activated()
-        Keys.onReturnPressed: h.activated()
-        Keys.onEnterPressed: h.activated()
-        Keys.onSpacePressed: h.activated()
+        onClicked: h.press()
+        onActiveFocusChanged: if (activeFocus) app.playSound("move")
+        Keys.onReturnPressed: h.press()
+        Keys.onEnterPressed: h.press()
+        Keys.onSpacePressed: h.press()
         Accessible.role: h.role
         Accessible.name: h.name
         Accessible.description: h.description
         Accessible.focusable: true
-        Accessible.checkable: h.role === Accessible.RadioButton || h.role === Accessible.PageTab
+        Accessible.checkable: h.role === Accessible.RadioButton || h.role === Accessible.PageTab || h.role === Accessible.CheckBox
         Accessible.checked: h.checked
-        Accessible.onPressAction: h.activated()
-        Rectangle {
+        Accessible.onPressAction: h.press()
+        Ring { anchors.margins: -4; radius: h.ringRadius + 4; visible: h.activeFocus }
+    }
+
+    // the ring of colour round what's chosen: cyan into violet into pink
+    component Ring: Item {
+        id: ringItem
+        property real radius: 0
+        anchors.fill: parent
+        Loader {
             anchors.fill: parent
-            anchors.margins: -4
-            radius: h.ringRadius + 4
+            active: ringItem.visible
+            sourceComponent: ringFace
+        }
+    }
+    Component {
+        id: ringFace
+        Item {
+        anchors.fill: parent
+        readonly property real radius: parent && parent.parent ? parent.parent.radius : 0
+        Rectangle {
+            id: grad
+            anchors.fill: parent
+            radius: parent.radius
+            visible: false
+            layer.enabled: true
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: pal.ring1 }
+                GradientStop { position: 0.5; color: pal.ring2 }
+                GradientStop { position: 1; color: pal.ring3 }
+            }
+        }
+        Rectangle {
+            id: edge
+            anchors.fill: parent
+            radius: parent.radius
             color: "transparent"
-            border.color: pal.lightCyan
             border.width: 3
-            visible: h.activeFocus
+            border.color: "white"
+            visible: false
+            layer.enabled: true
+        }
+        MultiEffect { anchors.fill: parent; source: grad; maskEnabled: true; maskSource: edge; maskThresholdMin: 0.5; maskSpreadAtMin: 0.2 }
         }
     }
 
-    // a themed tooltip
     component Tip: ToolTip {
         id: tip
         delay: 500
-        contentItem: Label { text: tip.text; color: pal.label; font.pixelSize: 14; wrapMode: Text.Wrap }
-        background: Rectangle { radius: 10; color: pal.gloss; border.color: pal.card }
+        contentItem: Label { text: tip.text; color: pal.text; font.pixelSize: 13; wrapMode: Text.Wrap }
+        background: Rectangle { radius: 12; color: pal.glassStrong; border.color: pal.glassLine }
     }
 
-    // a glossy pill: lighter upper half, darker lower edge; cyan for choosing, red for removing, grey for the rest
-    component Pill: Item {
-        id: p
+    // frosted glass: a soft shadow, a white wash and a light rim
+    component Glass: Item {
+        id: gl
+        property real radius: 24
+        property bool strong: false
+        property bool shadow: true
+        Rectangle {
+            id: gshape
+            anchors.fill: parent
+            radius: gl.radius
+            color: gl.strong ? pal.glassStrong : pal.glass
+            border.color: pal.glassLine
+            border.width: 1.5
+        }
+        MultiEffect {
+            source: gshape; anchors.fill: gshape
+            visible: gl.shadow
+            shadowEnabled: true; shadowColor: pal.shadow; shadowBlur: 0.8; shadowVerticalOffset: 4; blurMax: 24
+            z: -1
+        }
+    }
+
+    // a button: a pill of glass. primary (filled), secondary, danger, ghost (text only) or chip (a choice among several; `selected` rings it)
+    component Btn: Item {
+        id: b
         property string text
-        property string tone: "grey"
-        property real fontSize: 21
-        property real letterSpacing: 0.8
+        property string tone: "secondary"
+        property bool selected: false
+        property bool compact: false
         property string accessibleName: text
         property string tip
-        readonly property bool hasFocus: ma.activeFocus
-        function focusIn() { ma.forceActiveFocus() }
-        objectName: "pill"  // test_window.py checks every pill has a name
-        readonly property color base: tone === "cyan" ? pal.cyanBase : tone === "red" ? pal.redBase : pal.greyBase
-        property color ink: tone === "cyan" ? pal.cyanText : tone === "red" ? pal.redText : pal.greyText
-        readonly property color fill: ma.pressed ? Qt.darker(base, 1.06) : ma.containsMouse ? Qt.lighter(base, 1.05) : base
-        signal clicked
-        implicitWidth: Math.max(102, ink_.implicitWidth + 30)
-        implicitHeight: 42
-        opacity: enabled || win.blocked ? 1 : 0.45  // under a dialog or a menu the page is out of reach but keeps its look
-        Item {
-            anchors.fill: parent
-            anchors.topMargin: ma.pressed ? 1 : 0
-            anchors.bottomMargin: ma.pressed ? -1 : 0
-            Rectangle { anchors.fill: parent; radius: height / 2; color: Qt.darker(p.fill, 1.14) }
-            Rectangle { anchors.fill: parent; anchors.bottomMargin: Math.max(2, p.height * 0.05); radius: height / 2; color: p.fill }
-            Rectangle {
-                x: p.height * 0.18; y: p.height * 0.08
-                width: parent.width - 2 * x; height: p.height * 0.4
-                radius: height / 2
-                color: Qt.lighter(p.fill, 1.1)
-            }
-            Label { id: ink_; anchors.centerIn: parent; anchors.verticalCenterOffset: -1; text: p.text; color: p.ink; font.pixelSize: p.fontSize; font.letterSpacing: p.letterSpacing }
-        }
-        Hit { id: ma; name: p.accessibleName; description: p.tip; ringRadius: p.height / 2; onActivated: p.clicked() }
-        Tip { visible: ma.containsMouse && p.tip.length > 0; text: p.tip }
-    }
-
-    // a line of the Art pill's menu: what it does, and on the right what's chosen now
-    component ArtEntry: Rectangle {
-        id: e
-        property string label
-        property string chosen
-        property bool danger: false
-        signal picked
-        function focusIn() { entryHit.forceActiveFocus() }
-        width: 356; height: 42; radius: 21
-        color: entryHover.hovered ? pal.gloss : "transparent"
-        HoverHandler { id: entryHover }
-        Label { x: 16; anchors.verticalCenter: parent.verticalCenter; text: e.label; color: e.danger ? pal.redText : pal.label; font.pixelSize: 17 }
-        Label {
-            anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter
-            width: 130; horizontalAlignment: Text.AlignRight; elide: Text.ElideMiddle
-            text: e.chosen; color: pal.subLabel; font.pixelSize: 14
-        }
-        Hit { id: entryHit; ringRadius: 21; name: e.label; description: e.chosen; role: Accessible.MenuItem; onActivated: e.picked() }
-    }
-
-    // a glossy status light in a grey socket ring: red = none or missing, cyan = chosen or found, grey = optional and absent, green = a build's step done
-    component Light: Item {
-        id: l
-        property string tone: "grey"
-        property bool pulse: false
-        readonly property color hue: tone === "red" ? pal.lightRed : tone === "cyan" ? pal.lightCyan : tone === "green" ? pal.lightGreen : pal.lightGrey
-        width: 26; height: 26
-        Rectangle {
-            anchors.fill: parent
-            radius: width / 2
-            gradient: Gradient {
-                GradientStop { position: 0; color: Qt.darker(pal.socket, 1.1) }
-                GradientStop { position: 1; color: Qt.lighter(pal.socket, 1.15) }
-            }
-        }
-        Rectangle {
-            id: ball
-            x: l.width * 0.1; y: l.height * 0.135; width: l.width * 0.8; height: width
-            radius: width / 2
-            gradient: Gradient {
-                GradientStop { position: 0; color: Qt.lighter(l.hue, 1.1) }
-                GradientStop { position: 1; color: Qt.darker(l.hue, 1.15) }
-            }
-            Rectangle { x: parent.width * 0.21; y: parent.height * 0.07; width: parent.width * 0.57; height: parent.height * 0.33; radius: height / 2; color: Qt.lighter(l.hue, 1.45); opacity: 0.7 }
-        }
-        SequentialAnimation {
-            running: l.pulse
-            loops: Animation.Infinite
-            onStopped: ball.opacity = 1
-            NumberAnimation { target: ball; property: "opacity"; to: 0.35; duration: 600; easing.type: Easing.InOutSine }
-            NumberAnimation { target: ball; property: "opacity"; to: 1; duration: 600; easing.type: Easing.InOutSine }
-        }
-    }
-
-    // a card: title, a two-line subtitle, then rows
-    component Card: Item {
-        id: card
-        property string title
-        property string subtitle
-        property color titleColor: pal.title
-        default property alias content: rows.data
-        width: 560
-        height: rows.y + rows.implicitHeight + 14
-        GlassFace { anchors.fill: parent }
-        Label { x: 24; y: 3; text: card.title; color: card.titleColor; font.pixelSize: 31; font.letterSpacing: 1.6 }
-        Label {
-            id: sub
-            x: 25; y: 41
-            width: card.width - 50
-            text: card.subtitle
-            textFormat: Text.PlainText  // a release's title comes from GitHub: no markup, so nothing is fetched from elsewhere
-            visible: text.length > 0
-            color: pal.sub
-            font.pixelSize: 17
-            lineHeightMode: Text.FixedHeight
-            lineHeight: 16.5
-            wrapMode: Text.WordWrap
-        }
-        Column { id: rows; y: sub.visible ? Math.max(82, sub.y + sub.lineCount * sub.lineHeight + 8) : 52; width: card.width }
-    }
-
-    // a row in a card: light, label, sub-label, pills on the right
-    component CardRow: Item {
-        id: row
-        property string label
-        property string sub
-        property string light: "grey"
-        property bool pulse: false
-        property bool tappable: false
         property int role: Accessible.Button
-        property bool checked: false
-        property string description
-        signal tapped
-        default property alias pills: pillRow.data
-        width: parent ? parent.width : 560
-        height: Math.max(50, subLabel.y + subLabel.implicitHeight + 8)
-        Hit { enabled: row.tappable; visible: row.tappable; anchors.margins: 6; name: row.label; description: row.description; role: row.role; checked: row.checked; onActivated: row.tapped() }
-        Light { x: 26; y: 14; tone: row.light; pulse: row.pulse }
-        Label { id: lab; x: 64; y: 3; width: pillRow.x - 72; text: row.label; color: pal.label; font.pixelSize: 18; elide: Text.ElideRight }
-        Label { id: subLabel; x: 64; y: 22; width: lab.width; text: row.sub; color: pal.subLabel; font.pixelSize: 17; wrapMode: Text.Wrap }
-        Row { id: pillRow; anchors.right: parent.right; anchors.rightMargin: 21; y: 7; spacing: 8 }
+        property string sound: tone === "danger" ? "back" : "select"
+        readonly property bool hasFocus: hit.activeFocus
+        function focusIn() { hit.forceActiveFocus() }
+        signal clicked
+        objectName: "pill"  // test_window.py checks every button has a name
+        readonly property bool filled: tone === "primary"
+        implicitWidth: Math.max(compact ? 56 : 88, lab.implicitWidth + (compact ? 26 : 36))
+        implicitHeight: compact ? 34 : 44
+        opacity: enabled || win.blocked ? 1 : 0.45
+        scale: hit.pressed ? 0.96 : hit.containsMouse && enabled ? 1.03 : 1
+        Behavior on scale { NumberAnimation { duration: 90 } }
+        Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            visible: b.tone !== "ghost" || hit.containsMouse
+            gradient: b.filled ? fillGrad : null
+            Gradient {
+                id: fillGrad
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: pal.ring1 }
+                GradientStop { position: 1; color: pal.ring2 }
+            }
+            color: b.tone === "danger" ? pal.dangerBg : b.tone === "ghost" ? pal.hover
+                 : b.tone === "chip" && b.selected ? pal.glassStrong : hit.containsMouse ? pal.glassStrong : pal.glass
+            border.color: b.filled || b.tone === "danger" ? "transparent" : pal.glassLine
+            border.width: 1.5
+        }
+        Ring { radius: height / 2; visible: b.tone === "chip" && b.selected }
+        Label {
+            id: lab
+            anchors.centerIn: parent
+            width: Math.min(implicitWidth, b.width - 14)
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            text: b.text
+            color: b.filled ? "#ffffff" : b.tone === "danger" ? pal.dangerFg : b.tone === "ghost" ? pal.accentText : pal.text
+            font.family: T.display
+            font.pixelSize: b.compact ? 14 : 16
+            font.weight: Font.Bold
+        }
+        Hit { id: hit; name: b.accessibleName; description: b.tip; role: b.role; checked: b.selected; sound: b.sound; ringRadius: b.height / 2; onActivated: b.clicked() }
+        Tip { visible: hit.containsMouse && b.tip.length > 0; text: b.tip }
     }
 
-    // a row whose sub-label wraps: compatibility notes, answers
-    component NoteRow: Item {
-        id: nr
-        property string label
-        property string sub
-        property string light: "grey"
-        width: parent ? parent.width : 560
-        height: Math.max(50, col.implicitHeight + 12)
-        Light { x: 26; y: 14; tone: nr.light }
-        Column {
-            id: col
-            x: 64; y: 3
-            width: nr.width - 64 - 24
-            Label { width: parent.width; text: nr.label; color: pal.label; font.pixelSize: 18; wrapMode: Text.WordWrap }
-            Label { width: parent.width; text: nr.sub; color: pal.subLabel; font.pixelSize: 17; wrapMode: Text.WordWrap; visible: text.length > 0 }
+    // an on/off switch
+    component Toggle: Item {
+        id: tg
+        property bool on: false
+        property string accessibleName
+        signal toggled(bool on)
+        implicitWidth: 54; implicitHeight: 30
+        Rectangle {
+            anchors.fill: parent; radius: height / 2
+            gradient: tg.on ? onGrad : null
+            Gradient { id: onGrad; orientation: Gradient.Horizontal; GradientStop { position: 0; color: pal.ring1 } GradientStop { position: 1; color: pal.ring2 } }
+            color: pal.track
+            Rectangle {
+                width: 24; height: 24; radius: 12; y: 3
+                x: tg.on ? parent.width - width - 3 : 3
+                color: "#ffffff"
+                Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+            }
+        }
+        Hit { name: tg.accessibleName; role: Accessible.CheckBox; checked: tg.on; ringRadius: 15; onActivated: tg.toggled(!tg.on) }
+    }
+
+    // a status badge: ok (green), warn (amber), idle (grey), bad (red), info (the accent)
+    component Badge: Rectangle {
+        id: bd
+        property string text
+        property string tone: "idle"
+        implicitWidth: bl.implicitWidth + 18
+        implicitHeight: 24
+        radius: 12
+        color: tone === "ok" ? pal.okBg : tone === "warn" ? pal.warnBg : tone === "bad" ? pal.dangerBg : tone === "info" ? pal.navActive : pal.idleBg
+        Label {
+            id: bl
+            anchors.centerIn: parent
+            text: bd.text
+            font.pixelSize: 12; font.weight: Font.Bold
+            color: bd.tone === "ok" ? pal.okFg : bd.tone === "warn" ? pal.warnFg : bd.tone === "bad" ? pal.dangerFg : bd.tone === "info" ? pal.accentText : pal.idleFg
         }
     }
 
-    // a badge showing platform support (Wii U or Cemu) and verified compatibility status
-    component PlatformBadge: Rectangle {
-        id: pb
-        property string platform: "Wii U"
-        property string status: "Plays"
-        property string tone: "grey"
-        width: 136; height: 32; radius: 6
-        color: Qt.rgba(0, 0, 0, 0.22)
-        border.color: pb.tone === "cyan" ? pal.lightCyan : pb.tone === "green" ? pal.lightGreen : pal.railActive
-        border.width: 1
-        Row {
-            anchors.centerIn: parent
-            spacing: 6
-            Rectangle {
-                width: 8; height: 8; radius: 4
-                anchors.verticalCenter: parent.verticalCenter
-                color: pb.tone === "cyan" ? pal.lightCyan : pb.tone === "green" ? pal.lightGreen : pal.lightGrey
+    // a picture with rounded corners, or the game's name on a colour when there's none
+    component RoundImage: Item {
+        id: ri
+        property string source
+        property real radius: 16
+        property string fallback
+        Rectangle {
+            anchors.fill: parent; radius: ri.radius
+            visible: img.status !== Image.Ready
+            gradient: Gradient {
+                GradientStop { position: 0; color: pal.ring1 }
+                GradientStop { position: 1; color: pal.ring2 }
             }
             Label {
-                text: pb.platform + ": " + pb.status
-                font.pixelSize: 13
-                font.weight: Font.Medium
-                color: pb.tone === "cyan" ? pal.cyanText : pal.label
-                anchors.verticalCenter: parent.verticalCenter
+                anchors.fill: parent; anchors.margins: 10
+                text: ri.fallback; color: "#ffffff"
+                font.family: T.display; font.pixelSize: Math.max(11, ri.height / 10); font.weight: Font.Bold
+                wrapMode: Text.WordWrap; verticalAlignment: Text.AlignBottom; elide: Text.ElideRight
             }
+        }
+        Image { id: img; anchors.fill: parent; source: ri.source; fillMode: Image.PreserveAspectCrop; smooth: true; mipmap: true; visible: false; asynchronous: true }
+        Rectangle { id: mask; anchors.fill: parent; radius: ri.radius; visible: false; layer.enabled: true }
+        MultiEffect { anchors.fill: parent; source: img; maskEnabled: true; maskSource: mask; maskThresholdMin: 0.5; maskSpreadAtMin: 0.2; visible: img.status === Image.Ready }
+    }
+
+    // a page: a scrolling column, centred and at most 1160 wide
+    component Page: Flickable {
+        id: pg
+        default property alias content: col.data
+        property alias spacing: col.spacing
+        contentHeight: col.implicitHeight + 40
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: pg.contentHeight > pg.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        ColumnLayout {
+            id: col
+            width: Math.min(1160, pg.width - (win.narrow ? 40 : 80))
+            x: (pg.width - width) / 2
+            y: 14
+            spacing: 18
         }
     }
 
-    // a rail key-cap seen from above: a white face on grey sides, and its darker lower side showing under it
-    component KeyCap: Item {
-        id: kc
-        default property alias glyph: capFace.data
-        property real inset: 10
-        Rectangle { anchors.fill: parent; radius: kc.inset * 1.4; color: pal.keycapSide }
+    // a page's title and what it's for, with buttons on the right
+    component Header: Item {
+        id: hd
+        property string title
+        property string sub
+        default property alias actions: act.data
+        Layout.fillWidth: true
+        implicitHeight: Math.max(tcol.implicitHeight, act.implicitHeight)
+        ColumnLayout {
+            id: tcol
+            anchors.left: parent.left; anchors.right: act.left; anchors.rightMargin: 16
+            spacing: 2
+            Label { text: hd.title; visible: false; color: pal.text; font.family: T.display; font.pixelSize: 30; font.weight: Font.Bold; Layout.fillWidth: true; elide: Text.ElideRight }
+            Label { text: hd.sub; visible: text.length > 0; color: pal.muted; font.pixelSize: 14; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        }
+        Row { id: act; anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 8 }
+    }
+
+    // a panel: a card of frosted glass with a title
+    component Panel: Item {
+        id: pn
+        property string title
+        property string sub
+        property real padding: 22
+        default property alias content: pc.data
+        Layout.fillWidth: true
+        implicitHeight: pc.implicitHeight + 2 * padding
+        Glass { anchors.fill: parent; radius: 26 }
+        ColumnLayout {
+            id: pc
+            x: pn.padding; y: pn.padding
+            width: pn.width - 2 * pn.padding
+            spacing: 10
+            Label { visible: pn.title.length > 0; text: pn.title; color: pal.text; font.family: T.display; font.pixelSize: 20; font.weight: Font.Bold; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Label { visible: pn.sub.length > 0; text: pn.sub; color: pal.muted; font.pixelSize: 13; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+        }
+    }
+
+    // a line in a panel: a dot, what it is, what's chosen, and buttons on the right
+    component SRow: Item {
+        id: sr
+        property string title
+        property string sub
+        property string dot: ""  // "", ok, bad or idle
+        property bool line: true
+        property bool mono: false
+        default property alias trailing: trail.data
+        Layout.fillWidth: true
+        implicitHeight: Math.max(56, tcol.implicitHeight + 20, trail.implicitHeight + 14)
+        Rectangle { visible: sr.line; width: parent.width; height: 1; color: pal.line }
         Rectangle {
-            width: kc.width; height: kc.height - 0.8 * kc.inset
-            radius: kc.inset * 1.4
-            gradient: Gradient {
-                GradientStop { position: 0; color: Qt.lighter(pal.keycapBase, 1.04) }
-                GradientStop { position: 1; color: Qt.darker(pal.keycapBase, 1.06) }
+            id: dotMark
+            visible: sr.dot.length > 0
+            width: 12; height: 12; radius: 6
+            anchors.verticalCenter: parent.verticalCenter
+            color: sr.dot === "ok" ? pal.okDot : sr.dot === "bad" ? pal.red : pal.track
+            border.color: "#ffffff"; border.width: 2
+        }
+        ColumnLayout {
+            id: tcol
+            anchors.left: parent.left; anchors.leftMargin: sr.dot.length > 0 ? 24 : 0
+            anchors.right: trail.left; anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 1
+            Label { text: sr.title; color: pal.text; font.family: T.display; font.pixelSize: 15; font.weight: Font.Bold; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Label {
+                text: sr.sub; visible: text.length > 0; color: pal.muted
+                font.pixelSize: 13; font.family: sr.mono ? T.mono : T.font
+                Layout.fillWidth: true; wrapMode: Text.Wrap
             }
         }
-        Rectangle { x: capFace.x; y: capFace.y + 2; width: capFace.width; height: capFace.height; radius: capFace.radius; color: pal.keycapSide; opacity: 0.6 }
-        Rectangle {
-            id: capFace
-            x: kc.inset; y: kc.inset
-            width: kc.width - 2 * kc.inset; height: kc.height - 2.8 * kc.inset
-            radius: kc.inset
-            gradient: Gradient {
-                GradientStop { position: 0; color: pal.keycap }
-                GradientStop { position: 1; color: Qt.darker(pal.keycap, 1.04) }
-            }
-        }
+        Row { id: trail; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 8 }
     }
 
-    // a word in two tones, lighter above the middle of its letters and darker below
-    component TwoTone: Item {
-        id: tt
-        property string text
-        property color color
-        property real size: 74
-        implicitWidth: upper.implicitWidth
-        implicitHeight: upper.implicitHeight
-        readonly property real split: upper.baselineOffset - size * 0.34
-        Label { id: upper; text: tt.text; color: tt.color; font.family: T.display; font.pixelSize: tt.size; font.weight: Font.DemiBold; font.letterSpacing: 0.5 }
-        Item {
-            y: tt.split
-            width: tt.width; height: tt.height - tt.split
-            clip: true
-            Label { y: -tt.split; text: tt.text; color: Qt.darker(tt.color, 1.22); font: upper.font }
-        }
-    }
-
-    component ProgressPill: Rectangle {
+    component Bar: Rectangle {
         property real value: 0
-        height: 18
-        radius: 9
-        color: pal.greyBase
+        implicitHeight: 14
+        radius: 7
+        color: pal.track
         Rectangle {
-            width: Math.max(parent.height, parent.width * Math.min(1, parent.value))
-            height: parent.height
-            radius: parent.radius
-            color: pal.lightCyan
+            width: Math.max(height, parent.width * Math.max(0, Math.min(1, parent.value))); height: parent.height; radius: parent.radius
             visible: parent.value > 0
-            Rectangle { x: 5; y: 2; width: parent.width - 10; height: 6; radius: 3; color: Qt.lighter(pal.lightCyan, 1.3); opacity: 0.6 }
+            gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: pal.ring1 } GradientStop { position: 1; color: pal.ring2 } }
         }
     }
 
     component LogPanel: Rectangle {
-        width: parent ? parent.width - 48 : 500
-        x: 24
-        height: 220
+        Layout.fillWidth: true
+        implicitHeight: 240
         radius: 18
         color: pal.logBg
         ScrollView {
             anchors.fill: parent
-            anchors.margins: 10
-            ScrollBar.vertical: Thumb { }
-            ScrollBar.horizontal: Thumb { }
+            anchors.margins: 12
             TextArea {
-                selectionColor: pal.cyanBase
-                selectedTextColor: pal.buildText
                 readOnly: true
                 text: app.log
                 color: pal.logText
                 font.family: T.mono
-                font.pixelSize: 13
+                font.pixelSize: 12
                 wrapMode: TextEdit.NoWrap
                 background: null
                 selectByMouse: true
@@ -445,888 +404,1456 @@ ApplicationWindow {
         }
     }
 
-    component Thumb: ScrollBar {
-        id: sb
-        contentItem: Rectangle {
-            implicitWidth: 8; implicitHeight: 8; radius: 4; color: pal.sub
-            opacity: sb.size < 1 && (sb.policy === ScrollBar.AlwaysOn || sb.active) ? 0.6 : 0
-            Behavior on opacity { NumberAnimation { duration: 200 } }
+    // a newer release, from its offer to its being ready (gui.py's updater part)
+    component UpdateCard: Panel {
+        id: uc
+        readonly property string st: app.updateState
+        visible: ["available", "downloading", "unpacking", "ready", "restarting", "failed"].indexOf(st) >= 0
+        title: st === "failed" ? tr("The update stopped") : tr("An update is out") + (app.updateTitle ? ": " + app.updateTitle : "")
+        Label {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: uc.st === "available" ? app.updateNotes
+                : uc.st === "downloading" ? tr("Downloading...") + " " + app.updateProgress + "%"
+                : uc.st === "unpacking" ? tr("Unpacking...")
+                : uc.st === "ready" ? tr("Ready. It opens the next time you start the Builder.")
+                : app.updateMessage
+            textFormat: Text.PlainText  // release notes are Markdown from GitHub: shown as text, so no picture is fetched
+            color: pal.muted; font.pixelSize: 13; wrapMode: Text.WordWrap
+            maximumLineCount: uc.st === "available" ? 3 : 8
+            elide: Text.ElideRight
         }
-        background: null
+        Bar { Layout.fillWidth: true; value: app.updateProgress / 100; visible: uc.st === "downloading" || uc.st === "unpacking" }
+        Row {
+            spacing: 8
+            visible: uc.st !== "unpacking" && uc.st !== "restarting"
+            Btn { text: tr("Update"); accessibleName: "Download the update"; tone: "primary"; visible: uc.st === "available"; onClicked: app.startUpdate() }
+            Btn { text: tr("Restart now"); accessibleName: "Restart into the new version"; tone: "primary"; visible: uc.st === "ready"; enabled: !app.building; onClicked: app.restartForUpdate() }
+            Btn { text: tr("Try again"); accessibleName: "Try the update again"; tone: "primary"; visible: uc.st === "failed"; onClicked: app.startUpdate() }
+            Btn { text: tr("Cancel"); accessibleName: "Cancel the download"; tone: "danger"; visible: uc.st === "downloading"; onClicked: app.cancelUpdate() }
+            Btn { text: tr("Later"); accessibleName: "Update later"; visible: uc.st !== "downloading"; onClicked: app.laterUpdate() }
+        }
     }
 
-    // ---------------------------------------------------------------- the 1280x720 surface
+    // a key on the keyboard, drawn as a round cap, beside what it does
+    component KeyHint: Row {
+        property string key
+        property string label
+        spacing: 6
+        Rectangle {
+            width: Math.max(26, kl.implicitWidth + 12); height: 26; radius: 13
+            color: "transparent"; border.color: pal.text; border.width: 2
+            anchors.verticalCenter: parent.verticalCenter
+            Label { id: kl; anchors.centerIn: parent; text: parent.parent.key; color: pal.text; font.pixelSize: 11; font.weight: Font.Bold }
+        }
+        Label { text: parent.label; color: pal.text; font.family: T.display; font.pixelSize: 16; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter }
+    }
+
+    // ---------------------------------------------------------------- behind everything: soft colour, slowly drifting, and the open game's art
     Item {
-        id: surface
-        width: 1280
-        height: 720
-        // placed from the window's own size: a hidden window (a check's screenshot) never sizes its content item
-        x: (win.width - width) / 2
-        y: (win.height - height) / 2
-        scale: win.s
-
-        Item {
-        id: pages
-        objectName: "pages"  // test_window.py checks it is out of reach under the menus
+        id: backdrop
         anchors.fill: parent
-        enabled: !win.blocked  // Tab stays in the dialog or the menu
-
-        // ---- the rail: logo, Build, Games, Help
-        // the rail is rounded on its right: each block that meets a rounded corner is a rounded rectangle with its other corner squared off
-        Rectangle { x: -60; y: -2; width: 250; height: 724; radius: 60; color: pal.rail }
-        Rectangle { x: -60; y: -2; width: 250; height: 168; radius: 60; color: pal.railTop }
-        Rectangle { y: 100; width: 190; height: 66; color: pal.railTop }
-        Rectangle { y: 170; width: 190; height: 186; color: pal.railActive; visible: win.page === "build" }
-        Rectangle { y: 360; width: 190; height: 182; color: pal.railActive; visible: win.page === "games" }
-        Rectangle { y: 166; width: 190; height: 4; color: pal.railLine }
-        Rectangle { y: 356; width: 190; height: 4; color: pal.railLine }
-        Rectangle { x: -60; y: 542; width: 250; height: 180; radius: 60; color: win.page === "help" ? pal.helpActive : pal.help }
-        Rectangle { y: 542; width: 190; height: 70; color: win.page === "help" ? pal.helpActive : pal.help }
-        Rectangle { x: -60; y: -2; width: 250; height: 724; radius: 60; color: "transparent"; border.color: pal.railEdge; border.width: 2 }
-
-        Image { x: 14; y: 4; width: 162; height: 162; source: appIcon; fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true; Accessible.ignored: true }
-
-        Item {
-            y: 170; width: 190; height: 186
-            KeyCap {
-                x: 42; y: 22; width: 100; height: 108
-                Rectangle { anchors.centerIn: parent; width: 60; height: 12; radius: 3; color: pal.keycapGlyph }
-                Rectangle { anchors.centerIn: parent; width: 12; height: 60; radius: 3; color: pal.keycapGlyph }
-            }
-            Label { anchors.horizontalCenter: parent.horizontalCenter; y: 136; text: "Build"; color: pal.railText; font.pixelSize: 30 }
-            Hit { anchors.margins: 10; name: "Build page"; role: Accessible.PageTab; checked: win.page === "build"; onActivated: win.page = "build" }
-        }
-        Item {
-            y: 360; width: 190; height: 182
-            Repeater {
-                model: 4
-                KeyCap { x: 42 + (index % 2) * 53; y: 22 + Math.floor(index / 2) * 53; width: 47; height: 52; inset: 5 }
-            }
-            Label { anchors.horizontalCenter: parent.horizontalCenter; y: 136; text: "Games"; color: pal.railText; font.pixelSize: 30 }
-            Hit { anchors.margins: 10; name: "Games page"; role: Accessible.PageTab; checked: win.page === "games"; onActivated: win.page = "games" }
-        }
-        Item {
-            y: 542; width: 190; height: 178
-            Rectangle {
-                x: 42; y: 28; width: 104; height: 104; radius: 52; color: pal.helpRing
-                Rectangle {
-                    anchors.centerIn: parent; anchors.verticalCenterOffset: -3
-                    width: 84; height: 84; radius: 42; color: pal.helpFace
-                    Label { anchors.centerIn: parent; text: "?"; color: pal.helpRing; font.pixelSize: 62; font.weight: Font.Bold }
-                }
-            }
-            Label { anchors.horizontalCenter: parent.horizontalCenter; y: 140; text: "Help"; color: pal.helpText; font.pixelSize: 30; font.weight: Font.DemiBold }
-            Hit { anchors.margins: 10; name: "Help page"; role: Accessible.PageTab; checked: win.page === "help"; onActivated: win.page = "help" }
-        }
-
-        // ---- the title row: 3DiiU Builder, a 3DS, dots, a GamePad
-        Row {
-            x: 208; y: -2
-            TwoTone { text: "3D"; color: pal.red }
-            TwoTone { text: "iiU"; color: pal.cyan }
-            Item { width: 20; height: 1 }
-            TwoTone { text: "Builder"; color: pal.builder }
-        }
         Rectangle {
-            x: 690; y: 8; width: 62; height: 84; radius: 5
-            color: pal.ds
-            border.color: Qt.darker(pal.ds, 1.08); border.width: 2
-            Rectangle { x: 8; y: 7; width: 46; height: 32; radius: 2; color: pal.screen }
-            Rectangle { x: 8; y: 46; width: 46; height: 31; radius: 2; color: pal.screen }
-        }
-        Repeater {
-            model: 11
-            Rectangle {
-                readonly property color hue: index < 5 ? win.mix(pal.dotFrom, pal.dotMid, index / 5) : win.mix(pal.dotMid, pal.dotTo, (index - 5) / 5)
-                x: 761 + index * 30; y: 48; width: 18; height: 18; radius: 9
-                color: hue
-                Rectangle { x: 4; y: 2; width: 10; height: 6; radius: 3; color: Qt.lighter(parent.hue, 1.15) }
-            }
-        }
-        Rectangle {
-            x: 1090; y: 8; width: 142; height: 87; radius: 24
-            gradient: Gradient {
-                GradientStop { position: 0; color: Qt.lighter(pal.pad, 1.06) }
-                GradientStop { position: 1; color: Qt.darker(pal.pad, 1.04) }
-            }
-            Rectangle { x: 28; y: 12; width: 86; height: 60; radius: 2; color: pal.screen }
-            Rectangle { x: 6; y: 10; width: 16; height: 16; radius: 8; color: pal.screen }
-            Rectangle { x: 120; y: 10; width: 16; height: 16; radius: 8; color: pal.screen }
-            Rectangle { x: 9; y: 52; width: 12; height: 4; color: pal.screen }
-            Rectangle { x: 13; y: 48; width: 4; height: 12; color: pal.screen }
-            Repeater {
-                model: [[124, 48], [130, 54], [124, 60], [118, 54]]
-                Rectangle { x: modelData[0]; y: modelData[1]; width: 5; height: 5; radius: 2.5; color: pal.screen }
-            }
-            Rectangle { x: 67; y: 76; width: 8; height: 8; radius: 4; color: pal.screen }
-        }
-
-        // ---- the Build page
-        Item {
-            id: buildPage
             anchors.fill: parent
-            Item { id: buildStart }
-            visible: win.page === "build"
-            readonly property string art: app.tileUrl || app.icon
-
+            gradient: Gradient {
+                GradientStop { position: 0; color: pal.bgTop }
+                GradientStop { position: 1; color: pal.bgBottom }
+            }
+        }
+        Image {
+            anchors.fill: parent
+            source: app.hasGame ? (app.tileUrl || app.icon) : ""
+            fillMode: Image.PreserveAspectCrop
+            opacity: 0.22
+            visible: false
+            id: backArt
+        }
+        MultiEffect { anchors.fill: parent; source: backArt; blurEnabled: true; blur: 1; blurMax: 64; opacity: 0.35; visible: app.hasGame && backArt.status === Image.Ready }
+        Repeater {
+            model: [
+                { c: pal.bubble1, s: 520, x: 0.08, y: 0.18, dx: 60, dy: 40, t: 21000 },
+                { c: pal.bubble2, s: 440, x: 0.78, y: 0.12, dx: -50, dy: 60, t: 26000 },
+                { c: pal.bubble3, s: 380, x: 0.62, y: 0.78, dx: 70, dy: -40, t: 23000 },
+                { c: pal.bubble1, s: 300, x: 0.28, y: 0.86, dx: -40, dy: -50, t: 29000 }
+            ]
             Rectangle {
-                x: 250; y: 470; width: 368; height: 80; radius: 75
-                gradient: Gradient {
-                    GradientStop { position: 0; color: Qt.alpha(pal.tileBase, 0.3) }
-                    GradientStop { position: 1; color: Qt.alpha(pal.tileBase, 0) }
+                required property var modelData
+                width: modelData.s; height: width; radius: width / 2
+                color: modelData.c
+                opacity: 0.45
+                x: win.width * modelData.x - width / 2
+                y: win.height * modelData.y - height / 2
+                layer.enabled: true
+                layer.effect: MultiEffect { blurEnabled: true; blur: 1; blurMax: 64 }
+                transform: Translate {
+                    id: drift
+                    SequentialAnimation on x {
+                        loops: Animation.Infinite; running: true
+                        NumberAnimation { to: modelData.dx; duration: modelData.t; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 0; duration: modelData.t; easing.type: Easing.InOutSine }
+                    }
+                    SequentialAnimation on y {
+                        loops: Animation.Infinite; running: true
+                        NumberAnimation { to: modelData.dy; duration: modelData.t * 1.3; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 0; duration: modelData.t * 1.3; easing.type: Easing.InOutSine }
+                    }
                 }
             }
-            GlassFace {
-                id: tile
-                x: 250; y: 100; width: 368; height: 368
-                radius: 75
-                base: pal.tileBase
-                gloss: pal.tileGloss
-                glossOpacity: 0.3
-                glossEdge: 200
-                bulge: 48
-                rim: 12
-                feather: 3
-                shadowOffset: 4
-                Hit { enabled: !win.busy; ringRadius: 75; name: app.hasGame ? "Change game: " + app.gameName : "Choose a game"; onActivated: app.chooseGame() }
-                Item {
-                    anchors.fill: parent
-                    visible: !app.hasGame || buildPage.art === ""
-                    Rectangle { anchors.centerIn: parent; anchors.horizontalCenterOffset: 0; width: 225; height: 46; radius: 23; color: pal.plus }
-                    Rectangle { anchors.centerIn: parent; width: 46; height: 225; radius: 23; color: pal.plus }
-                }
-                Image {
-                    id: artImg
-                    anchors.fill: parent
-                    anchors.margins: 16
-                    source: app.hasGame ? buildPage.art : ""
-                    fillMode: Image.PreserveAspectCrop
-                    smooth: true
-                    mipmap: true
-                    visible: false
-                    layer.enabled: true
-                    layer.textureSize: Qt.size(width * win.px, height * win.px)
-                }
-                Rectangle { id: artMask; anchors.fill: artImg; radius: 60; visible: false; layer.enabled: true; layer.textureSize: Qt.size(width * win.px, height * win.px) }
-                MultiEffect { source: artImg; anchors.fill: artImg; maskEnabled: true; maskSource: artMask; visible: app.hasGame && buildPage.art !== "" }
-                Row {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom; anchors.bottomMargin: 26
-                    spacing: 8
-                    visible: app.hasGame && !app.building
-                    enabled: !win.busy
-                    Pill { text: "Change game"; onClicked: app.chooseGame() }
-                    Pill { id: artPill; text: "Art"; accessibleName: "Art and icon"; tip: app.artText; onClicked: artMenu.openAt(artPill) }
-                }
-                ProgressPill {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom; anchors.bottomMargin: 34
-                    width: 280
-                    value: app.progress
-                    visible: app.building
-                }
-            }
+        }
+    }
 
-            // under the tile: what to pick, or the game picked
+    // ---------------------------------------------------------------- the window
+    Item {
+        id: pages
+        objectName: "pages"  // test_window.py checks it is out of reach under a question
+        anchors.fill: parent
+        enabled: !win.blocked
+
+        // ---- the bar on top: the builder, the page, whether its files are there, and the time
+        Item {
+            id: topBar
+            width: parent.width
+            height: 96
+            // left: the logo and how many games
             Item {
-                x: 224; y: 470; width: 420; height: 156
-                visible: !app.hasGame
-                Label { id: choose; anchors.horizontalCenter: parent.horizontalCenter; y: 6; text: "Choose a game"; color: pal.title; font.pixelSize: 46; font.letterSpacing: 1.3 }
-                Item {
-                    x: choose.x; y: choose.y + choose.baselineOffset + 4
-                    width: choose.width; height: 22
-                    clip: true
-                    Label {
-                        y: -choose.baselineOffset - 4 + 22 - 8
-                        text: choose.text; color: pal.title; font: choose.font; opacity: 0.1
-                        transform: Scale { yScale: -1; origin.y: choose.baselineOffset }
-                    }
-                }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; y: 63; text: ".3ds    .cci    .cia    .cxi"; color: pal.sub; font.pixelSize: 21 }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; y: 102; text: "encrypted or decrypted"; color: pal.sub; font.pixelSize: 21 }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; y: 123; text: "ctrl + o"; color: pal.sub; font.pixelSize: 21 }
-            }
-            Column {
-                x: 224; y: 474; width: 420
-                visible: app.hasGame
-                spacing: 1
-                Label {
-                    width: parent.width; horizontalAlignment: Text.AlignHCenter
-                    text: app.gameName; color: pal.title; font.pixelSize: 36
-                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 22; elide: Text.ElideRight
-                }
+                x: 18; y: 18
+                width: logoRow.implicitWidth + 30; height: 60
+                Glass { anchors.fill: parent; radius: 30; strong: true }
                 Row {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    spacing: 8
-                    Light { tone: app.known ? "cyan" : "grey"; width: 16; height: 16; anchors.verticalCenter: parent.verticalCenter }
-                    Label { text: app.badge + (app.maker ? "  ·  " + app.maker : ""); color: pal.label; font.pixelSize: 18 }
+                    id: logoRow
+                    anchors.centerIn: parent
+                    spacing: 10
+                    Image { source: appIcon; width: 44; height: 44; fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true; Accessible.ignored: true; anchors.verticalCenter: parent.verticalCenter }
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !win.narrow
+                        Label { text: "3D"; color: pal.red; font.family: T.display; font.pixelSize: 22; font.weight: Font.Black }
+                        Label { text: "ii U"; color: pal.accentText; font.family: T.display; font.pixelSize: 22; font.weight: Font.Black }
+                    }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: countLabel.implicitWidth + 18; height: 28; radius: 14
+                        color: pal.navActive
+                        Label { id: countLabel; anchors.centerIn: parent; text: app.library.length + " " + (app.library.length === 1 ? tr("game") : tr("games")); color: pal.accentText; font.pixelSize: 13; font.weight: Font.Bold }
+                    }
                 }
-                Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: app.meta; color: pal.sub; font.pixelSize: 16; elide: Text.ElideMiddle }
+            }
+            // middle: the page
+            Item {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 14
+                width: Math.min(560, parent.width - 2 * 330); height: 68
+                Glass { anchors.fill: parent; radius: 34; strong: true }
                 Label {
-                    width: parent.width; horizontalAlignment: Text.AlignHCenter
-                    text: app.building ? app.detail : app.note
-                    color: pal.sub; font.pixelSize: 16; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
-                    HoverHandler { id: noteHover }
-                    Tip { visible: noteHover.hovered && parent.truncated; text: parent.text; width: 420 }
+                    anchors.centerIn: parent
+                    width: parent.width - 40
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    text: win.pageTitle
+                    color: pal.text; font.family: T.display; font.pixelSize: 30; font.weight: Font.Black
                 }
             }
-
-            Row {
-                x: 224; y: 630
-                spacing: 8
-                readonly property bool canBuild: app.view === "form" && !win.busy
-                Pill {
-                    width: enqueuePill.visible ? 246 : 418; height: 78
-                    text: "Build It!"
-                    fontSize: 44
-                    letterSpacing: 1.5
-                    ink: pal.buildText
-                    enabled: parent.canBuild
-                    onClicked: app.hasGame ? app.build() : app.chooseGame()
-                }
-                Pill {
-                    id: enqueuePill
-                    width: 164; height: 78
-                    text: "Add to queue"
-                    visible: app.hasGame && app.view === "form"
-                    enabled: parent.canBuild
-                    onClicked: {
-                        const count = app.queueItems.length
-                        app.enqueueBuild()
-                        if (app.queueItems.length > count)
-                            column.contentY = 0
+            // right: the files, and the time
+            Item {
+                anchors.right: parent.right; anchors.rightMargin: 18; y: 18
+                width: clockRow.implicitWidth + 34; height: 60
+                Glass { anchors.fill: parent; radius: 30; strong: true }
+                Row {
+                    id: clockRow
+                    anchors.centerIn: parent
+                    spacing: 12
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 34; height: 34; radius: 17
+                        color: win.missingFiles ? pal.dangerBg : pal.okBg
+                        Label { anchors.centerIn: parent; text: win.missingFiles ? "!" : "✓"; color: win.missingFiles ? pal.dangerFg : pal.okFg; font.pixelSize: 17; font.weight: Font.Black }
+                        Hit { name: win.missingFiles ? tr("Files missing") : tr("Ready to build"); description: tr("Manage your files"); ringRadius: 17; onActivated: win.page = "settings" }
+                        Tip { visible: parent.children[1].containsMouse; text: win.missingFiles ? tr("Some files are missing. Settings shows which.") : tr("Ready to build") }
                     }
-                }
-            }
-
-            // the right column: the choices, or the build
-            Flickable {
-                id: column
-                objectName: "buildColumn"  // test_window.py scrolls it
-                x: 660; y: 100; width: 610; height: 620
-                contentHeight: rightCol.height + 40
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                // shown while there's more below: "Put it on" starts under the window's edge (#29)
-                ScrollBar.vertical: Thumb { policy: column.contentHeight > column.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded }
-                Connections {  // Build with nowhere to put the game: its choice comes into view under the message, rightCol's 12 above it
-                    target: app
-                    function onDestWanted() { column.contentY = Math.max(0, Math.min(destCard.y, column.contentHeight - column.height)) }
-                }
-                Column {
-                    id: rightCol
-                    x: 20; y: 12
-                    spacing: 34
-
-                    Card {
-                        visible: app.queueItems.length > 0
-                        title: "Build queue"
-                        Item {
-                            width: 560; height: 50
-                            Row {
-                                anchors.right: parent.right; anchors.rightMargin: 21
-                                spacing: 8
-                                Pill { text: "Clear queue"; enabled: !win.busy; onClicked: app.clearQueue() }
-                                Pill {
-                                    text: app.queueRunning ? "Stop queue" : "Run queue"
-                                    tone: app.queueRunning ? "red" : "cyan"
-                                    enabled: app.queueRunning || (!win.busy && app.queuePending > 0)
-                                    onClicked: app.queueRunning ? app.cancel() : app.startQueue()
-                                }
-                            }
-                        }
-                        ListView {
-                            id: buildQueue
-                            width: 550
-                            height: Math.min(150, count * 50)
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            model: app.queueItems
-                            ScrollBar.vertical: Thumb { policy: ScrollBar.AlwaysOn }
-                            delegate: CardRow {
-                                required property var modelData
-                                required property int index
-                                width: buildQueue.width
-                                label: modelData.name
-                                sub: modelData.status + (modelData.detail ? " · " + modelData.detail : "")
-                                light: modelData.status === "Building" ? "cyan"
-                                     : modelData.status === "Done" ? "green"
-                                     : modelData.status === "Failed" ? "red" : "grey"
-                                Pill {
-                                    text: "Remove"
-                                    accessibleName: "Remove " + modelData.name + " from the queue"
-                                    visible: modelData.status === "Queued"
-                                    enabled: !win.busy
-                                    onClicked: app.removeQueued(index)
-                                }
-                            }
-                        }
+                    Label {
+                        id: clock
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: pal.text; font.family: T.display; font.pixelSize: 24; font.weight: Font.Black
+                        function now() { const d = new Date(); return Qt.formatTime(d, "HH:mm") + "  |  " + Qt.formatDate(d, "dd/MM") }
+                        text: now()
+                        Timer { interval: 5000; running: true; repeat: true; onTriggered: clock.text = clock.now() }
                     }
-
-                    // a newer release, from its offer to its being ready (gui.py's updater part)
-                    Card {
-                        id: updateCard
-                        readonly property string st: app.updateState
-                        visible: ["available", "downloading", "unpacking", "ready", "restarting", "failed"].indexOf(st) >= 0
-                        title: st === "failed" ? "The update stopped" : "An update is out"
-                        titleColor: st === "failed" ? pal.redText : pal.title
-                        subtitle: app.updateTitle
-                        Column {
-                            x: 25; width: 510
-                            spacing: 8
-                            Label {
-                                width: parent.width
-                                visible: text.length > 0
-                                text: updateCard.st === "available" ? app.updateNotes
-                                    : updateCard.st === "downloading" ? "Downloading... " + app.updateProgress + "%"
-                                    : updateCard.st === "unpacking" ? "Unpacking..."
-                                    : updateCard.st === "ready" ? "Ready. It opens the next time you start the Builder."
-                                    : app.updateMessage
-                                textFormat: Text.PlainText  // release notes are Markdown from GitHub: shown as text, so no picture is fetched
-                                color: pal.label; font.pixelSize: 17; wrapMode: Text.WordWrap
-                                maximumLineCount: updateCard.st === "available" ? 3 : 8
-                                elide: Text.ElideRight
-                            }
-                            ProgressPill { width: parent.width; value: app.updateProgress / 100; visible: updateCard.st === "downloading" || updateCard.st === "unpacking" }
-                        }
-                        Item {
-                            width: 560; height: 62
-                            visible: updateCard.st !== "unpacking" && updateCard.st !== "restarting"
-                            Row {
-                                anchors.right: parent.right; anchors.rightMargin: 21; y: 10
-                                spacing: 8
-                                Pill { text: "Later"; accessibleName: "Update later"; visible: updateCard.st !== "downloading"; onClicked: app.laterUpdate() }
-                                Pill { text: "Cancel"; accessibleName: "Cancel the download"; tone: "red"; visible: updateCard.st === "downloading"; onClicked: app.cancelUpdate() }
-                                Pill { text: "Update"; accessibleName: "Download the update"; tone: "cyan"; visible: updateCard.st === "available"; onClicked: app.startUpdate() }
-                                Pill { text: "Restart now"; accessibleName: "Restart into the new version"; tone: "cyan"; visible: updateCard.st === "ready"; enabled: !app.building; onClicked: app.restartForUpdate() }
-                                Pill { text: "Try again"; accessibleName: "Try the update again"; tone: "cyan"; visible: updateCard.st === "failed"; onClicked: app.startUpdate() }
-                            }
-                        }
-                    }
-
-                    Card {
-                        visible: app.view === "form"
-                        enabled: !win.busy
-                        title: "Extras"
-                        subtitle: "Optional updates, DLC, mods and 3DS saves.\nChoose a game to add its files."
-                        CardRow {
-                            label: "Update"; sub: app.hasUpdate ? app.updateText : "None selected"; light: app.hasUpdate ? "cyan" : "red"
-                            Pill { text: "Choose"; tone: "cyan"; onClicked: app.hasGame ? app.chooseExtra("update") : app.chooseGame() }
-                            Pill { text: "Remove"; tone: "red"; onClicked: app.removeExtra("update") }
-                        }
-                        CardRow {
-                            label: "DLC"; sub: app.hasDlc ? app.dlcText : "None selected"; light: app.hasDlc ? "cyan" : "red"
-                            Pill { text: "Choose"; tone: "cyan"; onClicked: app.hasGame ? app.chooseExtra("dlc") : app.chooseGame() }
-                            Pill { text: "Remove"; tone: "red"; onClicked: app.removeExtra("dlc") }
-                        }
-                        CardRow {
-                            label: "Mod"; sub: app.hasMod ? app.modText : "None selected"; light: app.hasMod ? "cyan" : "red"
-                            Pill { text: ".zip"; onClicked: app.hasGame ? app.chooseMod("zip") : app.chooseGame() }
-                            Pill { text: "Folder"; tone: "cyan"; onClicked: app.hasGame ? app.chooseMod("folder") : app.chooseGame() }
-                            Pill { text: "Remove"; tone: "red"; onClicked: app.removeExtra("mod") }
-                        }
-                        CardRow {
-                            label: "3DS save"; sub: app.saveText; light: app.hasSave ? "cyan" : "grey"
-                            Pill { text: "Choose"; accessibleName: "Choose a 3DS save to pack in"; tone: "cyan"; onClicked: app.hasGame ? app.bringSave() : app.chooseGame() }
-                            Pill { text: "Remove"; accessibleName: "Remove the 3DS save"; tone: "red"; onClicked: app.removeSave() }
-                        }
-                        CardRow {
-                            visible: app.hasGame
-                            label: "Game language"; sub: "Used when the game supports it."
-                            ComboBox {
-                                width: 205
-                                Accessible.name: "Game language"
-                                model: app.gameLanguages
-                                currentIndex: app.gameLanguage ? app.gameLanguages.indexOf(app.gameLanguage) : 0
-                                onActivated: app.setGameLanguage(currentText)
-                            }
-                        }
-                    }
-
-                    Card {
-                        visible: app.view === "form"
-                        enabled: !win.busy
-                        title: "Your Files"
-                        subtitle: "These will be staying in your PC.\nThe Builder won't ever show or keep keys."
-                        CardRow {
-                            label: "3DS Keys"; sub: app.keysText; light: app.keysOk ? "cyan" : app.keysNeeded ? "red" : "grey"
-                            Pill { text: "Info"; onClicked: app.explain("keys") }
-                            Pill { text: "Folder"; tone: "cyan"; onClicked: app.chooseKeys() }
-                        }
-                        CardRow {
-                            label: "Wii U otp.bin"; sub: app.otpText; light: app.otpOk ? "cyan" : "red"
-                            Pill { text: "Info"; onClicked: app.explain("otp") }
-                            Pill { text: "File"; tone: "cyan"; onClicked: app.chooseOtp() }
-                        }
-                        CardRow {
-                            label: "3DS System Files"; sub: app.sysText; light: app.sysOk ? "cyan" : "red"
-                            Pill { text: "Info"; onClicked: app.explain("system") }
-                            Pill { text: "Folder"; tone: "cyan"; onClicked: app.chooseSystem() }
-                        }
-                    }
-
-                    Card {
-                        id: destCard
-                        visible: app.view === "form"
-                        enabled: !win.busy
-                        title: "Put it on"
-                        subtitle: "Where the finished game goes: straight onto\nyour Wii U's SD card, or into a folder on this PC."
-                        CardRow {
-                            label: "SD card"; sub: app.target === "card" ? app.destText : "Tap to put it on an SD card."
-                            light: app.target === "card" ? "cyan" : "grey"
-                            tappable: true; role: Accessible.RadioButton; checked: app.target === "card"; onTapped: app.setTarget("card")
-                            Pill { text: "Look again"; onClicked: app.refreshCards() }
-                            Pill { id: cardsPill; text: "Choose"; accessibleName: "Choose an SD card"; tone: "cyan"; onClicked: cardMenu.openAt(cardsPill) }
-                        }
-                        CardRow {
-                            label: "Folder"; sub: app.target === "folder" ? app.destText : "Tap to put it in a folder."
-                            light: app.target === "folder" ? "cyan" : "grey"
-                            tappable: true; role: Accessible.RadioButton; checked: app.target === "folder"; onTapped: app.setTarget("folder")
-                            Pill { text: "Folder"; tone: "cyan"; onClicked: app.chooseFolder() }
-                        }
-                    }
-
-                    Card {
-                        visible: app.view === "building" || app.view === "failed"
-                        title: app.view === "failed" ? "The build stopped" : "Building"
-                        subtitle: app.view === "failed" ? app.resultText : app.buildName
-                        titleColor: app.view === "failed" ? pal.redText : pal.title
-                        Repeater {
-                            model: app.stages
-                            CardRow { label: modelData; light: win.stageTone(index); pulse: index === app.stage && app.building }
-                        }
-                        Item {
-                            width: 560; height: 44
-                            visible: app.view === "building"
-                            ProgressPill { x: 26; y: 6; width: 448; value: app.progress }
-                            Label { x: 482; y: 3; width: 52; text: Math.round(app.progress * 100) + "%"; horizontalAlignment: Text.AlignRight; color: pal.label; font.pixelSize: 17 }
-                            Label { x: 26; y: 26; width: 508; text: app.detail; color: pal.subLabel; font.pixelSize: 15; elide: Text.ElideRight }
-                        }
-                        Item {
-                            width: 560; height: 58
-                            Row {
-                                anchors.right: parent.right; anchors.rightMargin: 21; y: 8
-                                spacing: 8
-                                Pill { text: win.showLog ? "Hide details" : "Details"; onClicked: win.showLog = !win.showLog }
-                                Pill { text: "Cancel"; tone: "red"; visible: app.view === "building" && !app.queueRunning; enabled: app.building; onClicked: app.cancel() }
-                                Pill { text: "Back"; tone: "cyan"; visible: app.view === "failed"; enabled: !win.busy; onClicked: app.back() }
-                            }
-                        }
-                        LogPanel { visible: win.showLog }
-                    }
-
-                    Card {
-                        visible: app.view === "done"
-                        title: "Ready to install!"
-                        subtitle: app.resultText
-                        Item {
-                            width: 560; height: 58
-                            Row {
-                                anchors.right: parent.right; anchors.rightMargin: 21; y: 8
-                                spacing: 8
-                                Pill { text: "Open folder"; tone: "cyan"; enabled: !win.busy; onClicked: app.openFolder() }
-                                Pill { text: "Build another"; enabled: !win.busy; onClicked: app.back() }
-                            }
-                        }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: app.building
+                        width: 34; height: 34; radius: 17
+                        gradient: Gradient { GradientStop { position: 0; color: pal.ring1 } GradientStop { position: 1; color: pal.ring2 } }
+                        Label { anchors.centerIn: parent; text: Math.round(app.progress * 100); color: "#ffffff"; font.pixelSize: 12; font.weight: Font.Black }
                     }
                 }
             }
         }
 
-        // ---- the Games page: your library, then what plays where
-        Flickable {
-            id: gamesPage
-            Item { id: gamesStart }
-            property string viewMode: "library"
-            property string platformFilter: "all"
-            onViewModeChanged: contentY = 0
-            onPlatformFilterChanged: contentY = 0
-            x: 190; y: 100; width: 1090; height: 620
-            visible: win.page === "games"
-            contentHeight: gamesCol.height + 40
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: Thumb { }
-            Column {
-                id: gamesCol
-                x: 20; y: 12
-                spacing: 24
-                Row {
-                    spacing: 12
-                    Pill {
-                        text: "Your Library"
-                        accessibleName: "Show your library"
-                        tone: gamesPage.viewMode === "library" ? "cyan" : "grey"
-                        fontSize: 17
-                        implicitHeight: 38
-                        onClicked: gamesPage.viewMode = "library"
-                    }
-                    Pill {
-                        text: "Compatibility List"
-                        accessibleName: "Show compatibility list"
-                        tone: gamesPage.viewMode === "compat" ? "cyan" : "grey"
-                        fontSize: 17
-                        implicitHeight: 38
-                        onClicked: gamesPage.viewMode = "compat"
+        // ---- the dock at the bottom: the pages, with what the keys do on either side
+        Item {
+            id: dock
+            width: parent.width
+            height: 104
+            anchors.bottom: parent.bottom
+            Item {
+                x: 18; anchors.verticalCenter: parent.verticalCenter
+                visible: !win.narrow
+                width: hintsL.implicitWidth + 32; height: 70
+                Glass { anchors.fill: parent; radius: 22; strong: true }
+                Column { id: hintsL; anchors.centerIn: parent; spacing: 6; KeyHint { key: "↵"; label: tr("Select") } KeyHint { key: "Tab"; label: tr("Move") } }
+            }
+            Row {
+                anchors.centerIn: parent
+                spacing: 14
+                Repeater {
+                    model: win.pages_
+                    Item {
+                        id: tileItem
+                        required property var modelData
+                        readonly property bool current: win.page === modelData.id
+                        width: 74; height: 74
+                        y: current ? -6 : 0
+                        Behavior on y { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+                        Glass { anchors.fill: parent; radius: 20; strong: tileItem.current }
+                        Ring { radius: 20; visible: tileItem.current }
+                        Label {
+                            anchors.centerIn: parent
+                            text: modelData.glyph
+                            color: tileItem.current ? pal.accentText : pal.muted
+                            font.pixelSize: 30; font.weight: Font.Black
+                        }
+                        Rectangle {
+                            visible: modelData.id === "builds" && (app.building || app.queuePending > 0)
+                            anchors.right: parent.right; anchors.top: parent.top; anchors.margins: -4
+                            width: Math.max(22, cl.implicitWidth + 12); height: 22; radius: 11
+                            gradient: Gradient { GradientStop { position: 0; color: pal.ring2 } GradientStop { position: 1; color: pal.ring3 } }
+                            Label { id: cl; anchors.centerIn: parent; text: app.building ? "●" + (app.queuePending ? " +" + app.queuePending : "") : app.queuePending; color: "#ffffff"; font.pixelSize: 11; font.weight: Font.Bold }
+                        }
+                        Hit { id: navHit; name: modelData.label; role: Accessible.PageTab; checked: tileItem.current; ringRadius: 20; sound: ""; onActivated: win.page = modelData.id }
+                        Tip { visible: navHit.containsMouse; text: modelData.label }
                     }
                 }
-                Card {
-                    width: 1030
-                    visible: gamesPage.viewMode === "library"
-                    title: "Your games"
-                    subtitle: app.library.length ? "The games you picked before. Tap one to open it on the Build page." : "None yet: games you pick on the Build page come back here."
-                    Flow {
-                        x: 24; width: 1030 - 48
-                        spacing: 14
-                        bottomPadding: 6
-                        Repeater {
-                            model: app.library
-                            FocusScope {
-                                id: libTile
-                                width: 140; height: 184
-                                HoverHandler { id: libHover }
-                                // hover, focus or being the open game shows Remove, so touch screens and keyboards reach it too
-                                readonly property bool showRemove: (libHover.hovered || libTile.activeFocus || modelData.current) && !win.busy
-                                KeyCap {
-                                    x: 10; y: 4; width: 120; height: 130; inset: 8
-                                    Image {
-                                        anchors.fill: parent; anchors.margins: 4
-                                        source: modelData.cover || modelData.icon
-                                        fillMode: Image.PreserveAspectCrop
-                                        smooth: true; mipmap: true
+            }
+            Item {
+                anchors.right: parent.right; anchors.rightMargin: 18; anchors.verticalCenter: parent.verticalCenter
+                visible: !win.narrow
+                width: hintsR.implicitWidth + 32; height: 70
+                Glass { anchors.fill: parent; radius: 22; strong: true }
+                Column { id: hintsR; anchors.centerIn: parent; spacing: 6; KeyHint { key: "^O"; label: tr("Add game") } KeyHint { key: "F1"; label: tr("Help") } }
+            }
+        }
+
+        Item {
+            id: content
+            anchors.top: topBar.bottom
+            anchors.bottom: dock.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+
+            // ---------------- your games
+            Page {
+                id: gamesPage
+                anchors.fill: parent
+                visible: win.page === "games"
+                property string query: ""
+                property bool listMode: app.libraryList
+                readonly property var shown: app.library.slice().reverse().filter(g => !query || g.name.toLowerCase().indexOf(query.toLowerCase()) >= 0)
+                UpdateCard { }
+                Header {
+                    sub: tr("Drop a .3ds, .cci, .cia or .cxi anywhere on this window to add it. Encrypted or decrypted.")
+                    TextField {
+                        width: 190; height: 44
+                        placeholderText: tr("Search games")
+                        Accessible.name: tr("Search games")
+                        color: pal.text; placeholderTextColor: pal.muted
+                        font.pixelSize: 15
+                        leftPadding: 18
+                        background: Rectangle { radius: 22; color: pal.glass; border.color: parent.activeFocus ? pal.ring2 : pal.glassLine; border.width: 1.5 }
+                        onTextChanged: gamesPage.query = text
+                    }
+                    Btn { text: tr("Scan a folder"); enabled: !win.busy; onClicked: app.scanFolder() }
+                    Btn { text: "+ " + tr("Add game"); accessibleName: tr("Add game"); tone: "primary"; enabled: !win.busy; onClicked: { app.chooseGame(); if (app.hasGame) win.page = "game" } }
+                    Btn { text: "▦"; tone: "chip"; selected: !gamesPage.listMode; accessibleName: tr("Show as tiles"); onClicked: app.setLibraryList(false) }
+                    Btn { text: "☰"; tone: "chip"; selected: gamesPage.listMode; accessibleName: tr("Show as a list"); onClicked: app.setLibraryList(true) }
+                }
+                // the list: a big row of glass a game, the one under the mouse ringed
+                ColumnLayout {
+                    visible: gamesPage.listMode
+                    Layout.fillWidth: true
+                    spacing: 14
+                    Repeater {
+                        model: gamesPage.listMode ? gamesPage.shown : []
+                        Item {
+                            id: row
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: 116
+                            HoverHandler { id: rowHover }
+                            Glass { anchors.fill: parent; radius: 26; strong: rowHover.hovered || row.modelData.current }
+                            Ring { radius: 26; visible: rowHover.hovered || row.modelData.current }
+                            RoundImage {
+                                x: 14; y: 14; width: 88; height: 88; radius: 18
+                                source: row.modelData.cover || row.modelData.icon
+                                fallback: row.modelData.name
+                            }
+                            ColumnLayout {
+                                x: 120; anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - 120 - rowRight.width - 30
+                                spacing: 6
+                                Label { text: row.modelData.name; color: pal.text; font.family: T.display; font.pixelSize: 24; font.weight: Font.Black; elide: Text.ElideRight; Layout.fillWidth: true }
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Badge { text: "Wii U: " + stTr(row.modelData.status); tone: statusTone(row.modelData.status) }
+                                    Badge { text: "Cemu: " + stTr(row.modelData.cemu || "Untested"); tone: statusTone(row.modelData.cemu || "Untested") }
+                                    Badge { visible: !!row.modelData.stale; text: tr("Newer Builder: build again for its fixes"); tone: "info" }
+                                }
+                            }
+                            Column {
+                                id: rowRight
+                                anchors.right: parent.right; anchors.rightMargin: 22; anchors.verticalCenter: parent.verticalCenter
+                                width: Math.min(360, parent.width * 0.34)
+                                spacing: 10
+                                Row {
+                                    anchors.right: parent.right
+                                    spacing: 8
+                                    Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: !row.modelData.lastWhen ? tr("Never built") : (row.modelData.lastOk ? tr("Built") : tr("Build failed")) + " " + row.modelData.lastWhen
+                                        color: row.modelData.lastWhen && !row.modelData.lastOk ? pal.dangerFg : pal.text
+                                        font.family: T.display; font.pixelSize: 15; font.weight: Font.Bold
+                                    }
+                                    Label { anchors.verticalCenter: parent.verticalCenter; text: row.modelData.lastOk ? "♛" : "◇"; color: row.modelData.lastOk ? "#e8b923" : pal.muted; font.pixelSize: 20 }
+                                }
+                                Bar { width: parent.width; value: row.modelData.lastOk ? 1 : row.modelData.status === "Plays" || row.modelData.status === "Complete" ? 0.66 : 0.12 }
+                                Row {
+                                    anchors.right: parent.right
+                                    spacing: 6
+                                    Btn { compact: true; text: tr("Options"); accessibleName: tr("Options") + ": " + row.modelData.name; enabled: !win.busy; onClicked: { win.page = "game"; Qt.callLater(app.openRecent, row.modelData.path) } }
+                                    Btn { compact: true; tone: "primary"; text: !!row.modelData.built ? tr("Rebuild") : tr("Build"); accessibleName: (!!row.modelData.built ? tr("Rebuild") : tr("Build")) + ": " + row.modelData.name; enabled: !win.busy && !win.missingFiles; onClicked: app.rebuildGame(row.modelData.path) }
+                                    Btn { compact: true; tone: "danger"; text: "✕"; implicitWidth: 34; accessibleName: tr("Remove from Your games") + ": " + row.modelData.name; enabled: !win.busy; onClicked: app.forgetGame(row.modelData.path) }
+                                }
+                            }
+                        }
+                    }
+                    Label { visible: gamesPage.shown.length === 0; text: tr("Add a game"); color: pal.muted; font.pixelSize: 15 }
+                }
+                Flow {
+                    id: grid
+                    visible: !gamesPage.listMode
+                    Layout.fillWidth: true
+                    spacing: 16
+                    readonly property int cols: Math.max(2, Math.floor((width + spacing) / (196 + spacing)))
+                    readonly property real tileW: (width - (cols - 1) * spacing) / cols
+                    Repeater {
+                        model: gamesPage.shown
+                        Rectangle {
+                            id: tile
+                            required property var modelData
+                            width: grid.tileW
+                            height: tileCol.implicitHeight + tileW() + 24
+                            function tileW() { return grid.tileW - 20 }
+                            radius: 26
+                            color: "transparent"
+                            HoverHandler { id: tileHover }
+                            Glass { anchors.fill: parent; radius: 26; strong: tileHover.hovered || modelData.current }
+                            Ring { radius: 26; visible: tileHover.hovered || modelData.current }
+                            RoundImage {
+                                x: 10; y: 10; width: tile.tileW(); height: width
+                                radius: 12
+                                source: modelData.cover || modelData.icon
+                                fallback: modelData.name
+                                Hit { enabled: !win.busy; name: tr("Open") + " " + modelData.name; ringRadius: 12; onActivated: { win.page = "game"; Qt.callLater(app.openRecent, modelData.path) } }
+                            }
+                            Btn {
+                                x: tile.width - width - 16; y: 16
+                                compact: true; tone: "danger"
+                                text: "✕"; accessibleName: tr("Remove from Your games") + ": " + modelData.name
+                                opacity: (tileHover.hovered || hasFocus) && !win.busy ? 1 : 0
+                                enabled: !win.busy
+                                implicitWidth: 32
+                                onClicked: app.forgetGame(modelData.path)
+                            }
+                            ColumnLayout {
+                                id: tileCol
+                                x: 12; y: tile.tileW() + 18; width: tile.width - 24
+                                spacing: 6
+                                Label { text: modelData.name; color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Badge { text: "Wii U: " + stTr(modelData.status); tone: statusTone(modelData.status) }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: !modelData.lastWhen ? tr("Never built") : (modelData.lastOk ? tr("Built") : tr("Build failed")) + " " + modelData.lastWhen
+                                    color: modelData.lastWhen && !modelData.lastOk ? pal.dangerFg : pal.muted; font.pixelSize: 12; elide: Text.ElideRight
+                                }
+                                Label {
+                                    visible: !!modelData.stale
+                                    Layout.fillWidth: true
+                                    text: tr("Newer Builder: build again for its fixes")
+                                    color: pal.accentText; font.pixelSize: 12; font.weight: Font.DemiBold; wrapMode: Text.WordWrap
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Btn { Layout.fillWidth: true; Layout.preferredWidth: 1; compact: true; text: tr("Options"); accessibleName: tr("Options") + ": " + modelData.name; enabled: !win.busy; onClicked: { win.page = "game"; Qt.callLater(app.openRecent, modelData.path) } }
+                                    Btn { Layout.fillWidth: true; Layout.preferredWidth: 1; compact: true; tone: "primary"; text: !!modelData.built ? tr("Rebuild") : tr("Build"); accessibleName: (modelData.built ? tr("Rebuild") : tr("Build")) + ": " + modelData.name; enabled: !win.busy && !win.missingFiles; onClicked: app.rebuildGame(modelData.path) }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: grid.tileW; height: Math.max(200, grid.tileW + 110)
+                        radius: 16; color: "transparent"
+                        border.color: pal.track; border.width: 2
+                        ColumnLayout {
+                            anchors.centerIn: parent; spacing: 4
+                            Label { text: "+"; color: pal.accentText; font.pixelSize: 40; Layout.alignment: Qt.AlignHCenter }
+                            Label { text: tr("Add a game"); color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.alignment: Qt.AlignHCenter }
+                            Label { text: tr("or drop its file here"); color: pal.muted; font.pixelSize: 12; Layout.alignment: Qt.AlignHCenter }
+                        }
+                        Hit { enabled: !win.busy; name: tr("Add a game"); ringRadius: 16; onActivated: { app.chooseGame(); if (app.hasGame) win.page = "game" } }
+                    }
+                }
+            }
+
+            // ---------------- the open game: its extras, saves, look and sound, where it goes, and the build
+            Page {
+                id: gamePage
+                anchors.fill: parent
+                visible: win.page === "game"
+                property string tab: "extras"
+                Panel {
+                    visible: !app.hasGame
+                    title: tr("No game open")
+                    sub: tr("Pick one of your 3DS games: a .3ds, .cci, .cia or .cxi dump, encrypted or decrypted. Ctrl+O works too.")
+                    Row {
+                        spacing: 8
+                        Btn { text: tr("Choose a game"); tone: "primary"; enabled: !win.busy; onClicked: app.chooseGame() }
+                        Btn { text: tr("Your games"); onClicked: win.page = "games" }
+                    }
+                }
+                // the game: its art, name, results
+                Panel {
+                    visible: app.hasGame
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 20
+                        RoundImage {
+                            Layout.preferredWidth: 132; Layout.preferredHeight: 132
+                            Layout.alignment: Qt.AlignTop
+                            radius: 14
+                            source: app.tileUrl || app.icon
+                            fallback: app.gameName
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Label { text: app.gameName; color: pal.text; font.family: T.display; font.pixelSize: 24; font.weight: Font.DemiBold; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                            Label { text: app.meta + (app.maker ? "  ·  " + app.maker : ""); color: pal.muted; font.family: T.mono; font.pixelSize: 12; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                            Flow { spacing: 6; Layout.fillWidth: true; Badge { text: tr(app.badge); tone: app.known ? "ok" : "idle" } }
+                            Label { text: app.building ? app.detail : app.note; color: pal.muted; font.pixelSize: 13; wrapMode: Text.WordWrap; Layout.fillWidth: true; maximumLineCount: 3; elide: Text.ElideRight }
+                        }
+                        Btn { Layout.alignment: Qt.AlignTop; text: tr("Change game"); enabled: !win.busy; onClicked: app.chooseGame() }
+                    }
+                }
+                RowLayout {
+                    visible: app.hasGame
+                    Layout.fillWidth: true
+                    spacing: 18
+                    // the tabs
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        implicitHeight: tabCol.implicitHeight
+                        radius: 16
+                        color: pal.panel
+                        border.color: pal.line
+                        enabled: !win.busy
+                        ColumnLayout {
+                            id: tabCol
+                            width: parent.width
+                            spacing: 0
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: tabFlow.implicitHeight + 16
+                                color: pal.panel2
+                                radius: 16
+                                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 16; color: pal.panel2 }
+                                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: pal.line }
+                                Flow {
+                                    id: tabFlow
+                                    x: 8; y: 8; width: parent.width - 16
+                                    spacing: 4
+                                    Repeater {
+                                        model: [
+                                            { id: "extras", label: tr("Extras") }, { id: "saves", label: tr("Saves") },
+                                            { id: "look", label: tr("Look and sound") }, { id: "dest", label: tr("Destination") },
+                                            { id: "adv", label: tr("Advanced") }
+                                        ]
+                                        Btn {
+                                            required property var modelData
+                                            text: modelData.label
+                                            tone: "chip"; selected: gamePage.tab === modelData.id
+                                            role: Accessible.PageTab
+                                            onClicked: gamePage.tab = modelData.id
+                                        }
                                     }
                                 }
-                                Rectangle { x: 10; y: 4; width: 120; height: 130; radius: 11; color: "transparent"; border.color: pal.lightCyan; border.width: 3; visible: modelData.current }
-                                Label {
-                                    y: 138; width: 140
-                                    text: modelData.name; color: pal.label; font.pixelSize: 15
-                                    horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.margins: 20
+                                Layout.topMargin: 8
+                                spacing: 0
+
+                                // -- extras
+                                ColumnLayout {
+                                    visible: gamePage.tab === "extras"
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    SRow {
+                                        line: false
+                                        title: tr("Update"); sub: app.hasUpdate ? app.updateText : tr("None"); dot: app.hasUpdate ? "ok" : "idle"
+                                        Btn { compact: true; text: tr("Choose"); accessibleName: tr("Choose the update"); onClicked: app.chooseExtra("update") }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: tr("Remove the update"); tone: "danger"; visible: app.hasUpdate; onClicked: app.removeExtra("update") }
+                                    }
+                                    SRow {
+                                        title: "DLC"; sub: app.hasDlc ? app.dlcText : tr("None"); dot: app.hasDlc ? "ok" : "idle"
+                                        Btn { compact: true; text: tr("Choose"); accessibleName: tr("Choose the DLC"); onClicked: app.chooseExtra("dlc") }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: tr("Remove the DLC"); tone: "danger"; visible: app.hasDlc; onClicked: app.removeExtra("dlc") }
+                                    }
+                                    SRow {
+                                        title: tr("Mod"); sub: app.hasMod ? app.modText : tr("A Luma3DS mod: a .zip or a folder. With a mod, the game counts as untested."); dot: app.hasMod ? "ok" : "idle"
+                                        Btn { compact: true; text: ".zip"; accessibleName: tr("Choose a mod .zip"); onClicked: app.chooseMod("zip") }
+                                        Btn { compact: true; text: tr("Folder"); accessibleName: tr("Choose a mod folder"); onClicked: app.chooseMod("folder") }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: tr("Remove the mod"); tone: "danger"; visible: app.hasMod; onClicked: app.removeExtra("mod") }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true; Layout.topMargin: 10
+                                        text: tr("Drop an update, DLC or mod on the window and it lands here. What you choose is remembered for this game.")
+                                        color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap
+                                    }
                                 }
-                                Hit {
-                                    id: libHit
-                                    enabled: !win.busy
-                                    name: "Open " + modelData.name
-                                    onActivated: { app.openRecent(modelData.path); win.page = "build" }
+
+                                // -- saves
+                                ColumnLayout {
+                                    visible: gamePage.tab === "saves"
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    SRow {
+                                        line: false
+                                        title: tr("3DS save to bring along"); sub: app.saveText; dot: app.hasSave ? "ok" : "idle"
+                                        Btn { compact: true; text: tr("Choose"); accessibleName: "Choose a 3DS save to pack in"; onClicked: app.bringSave() }
+                                        Btn { compact: true; text: tr("Edit"); accessibleName: tr("Edit the save"); tone: "primary"; visible: app.hasSave && !app.saveEditing; onClicked: app.editSave() }
+                                        Btn { compact: true; text: tr("Use original"); accessibleName: tr("Use the save as you brought it"); visible: app.saveEditing; onClicked: app.useOriginalSave() }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: "Remove the 3DS save"; tone: "danger"; visible: app.hasSave; onClicked: app.removeSave() }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true; Layout.topMargin: 10
+                                        text: app.saveEditing ? tr("You're editing the Builder's own copy: your backup folder isn't touched. A backup is made before each change.")
+                                                              : tr("A save folder made by Checkpoint or JKSM on your 3DS, or an emulator's save folder. It goes into the build, and the game starts with it.")
+                                        color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap
+                                    }
+
+                                    // the editor
+                                    ColumnLayout {
+                                        id: saveEditor
+                                        visible: app.saveEditing
+                                        Layout.fillWidth: true
+                                        Layout.topMargin: 14
+                                        spacing: 10
+                                        Label { text: tr("Files in the save"); color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            Repeater {
+                                                model: app.saveFiles
+                                                Btn {
+                                                    required property var modelData
+                                                    compact: true; tone: "chip"
+                                                    text: modelData.name + "  ·  " + (modelData.size >= 1024 ? Math.round(modelData.size / 1024) + " KB" : modelData.size + " B")
+                                                    accessibleName: modelData.name
+                                                    selected: app.saveFile === modelData.name
+                                                    onClicked: app.selectSaveFile(modelData.name)
+                                                }
+                                            }
+                                        }
+                                        Row {
+                                            spacing: 6
+                                            Btn { compact: true; text: tr("Replace file"); accessibleName: tr("Replace this file with one from the PC"); onClicked: app.replaceSaveFile(app.saveFile) }
+                                            Btn { compact: true; text: tr("Save file as"); accessibleName: tr("Save this file on the PC"); onClicked: app.exportSaveFile(app.saveFile) }
+                                        }
+                                        Label { text: tr("A value in the file"); color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.topMargin: 6 }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            TextField {
+                                                id: offsetField
+                                                width: 120; height: 32
+                                                placeholderText: tr("Offset (0x1A0)")
+                                                Accessible.name: tr("Offset")
+                                                color: pal.text; placeholderTextColor: pal.muted
+                                                background: Rectangle { radius: 8; color: pal.panel2; border.color: parent.activeFocus ? pal.accent : pal.line }
+                                            }
+                                            ComboBox {
+                                                id: bitsBox
+                                                width: 100; height: 32
+                                                Accessible.name: tr("Size of the value")
+                                                model: ["8-bit", "16-bit", "32-bit"]
+                                                currentIndex: 1
+                                            }
+                                            Btn { compact: true; text: tr("Read"); accessibleName: tr("Read the value"); onClicked: app.readSaveValue(offsetField.text, [8, 16, 32][bitsBox.currentIndex]) }
+                                            TextField {
+                                                id: valueField
+                                                width: 120; height: 32
+                                                text: app.saveValue
+                                                placeholderText: tr("Value")
+                                                Accessible.name: tr("Value")
+                                                color: pal.text; placeholderTextColor: pal.muted
+                                                background: Rectangle { radius: 8; color: pal.panel2; border.color: parent.activeFocus ? pal.accent : pal.line }
+                                            }
+                                            Btn { compact: true; tone: "primary"; text: tr("Write"); accessibleName: tr("Write the value"); onClicked: app.writeSaveValue(offsetField.text, [8, 16, 32][bitsBox.currentIndex], valueField.text) }
+                                        }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            TextField {
+                                                id: findField
+                                                width: 220; height: 32
+                                                placeholderText: tr("Find text or bytes (1F 00 A2)")
+                                                Accessible.name: tr("Find in the file")
+                                                color: pal.text; placeholderTextColor: pal.muted
+                                                background: Rectangle { radius: 8; color: pal.panel2; border.color: parent.activeFocus ? pal.accent : pal.line }
+                                                onAccepted: app.findInSave(text)
+                                            }
+                                            Btn { compact: true; text: tr("Find next"); onClicked: app.findInSave(findField.text) }
+                                            Label { height: 32; verticalAlignment: Text.AlignVCenter; text: app.saveFound === "Not found" ? tr("Not found") : app.saveFound; color: pal.muted; font.pixelSize: 13 }
+                                        }
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: hexText.implicitHeight + 20
+                                            radius: 10
+                                            color: pal.logBg
+                                            clip: true
+                                            Label { id: hexText; x: 10; y: 10; text: app.saveHex; color: pal.logText; font.family: T.mono; font.pixelSize: 12; textFormat: Text.PlainText }
+                                        }
+                                        Row {
+                                            spacing: 6
+                                            Btn { compact: true; text: "◀"; accessibleName: tr("Previous page"); enabled: app.savePage > 0; onClicked: app.saveGoPage(app.savePage - 1) }
+                                            Label { height: 32; verticalAlignment: Text.AlignVCenter; text: tr("Page") + " " + (app.savePage + 1) + " / " + app.savePages; color: pal.muted; font.pixelSize: 13 }
+                                            Btn { compact: true; text: "▶"; accessibleName: tr("Next page"); enabled: app.savePage + 1 < app.savePages; onClicked: app.saveGoPage(app.savePage + 1) }
+                                        }
+                                        Label { text: tr("Backups"); color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.topMargin: 6 }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            ComboBox {
+                                                id: backupBox
+                                                width: 220; height: 32
+                                                Accessible.name: tr("Backups")
+                                                model: app.saveBackups
+                                                enabled: app.saveBackups.length > 0
+                                            }
+                                            Btn { compact: true; text: tr("Restore"); accessibleName: tr("Restore this backup"); enabled: app.saveBackups.length > 0; onClicked: app.restoreSaveBackup(backupBox.currentText) }
+                                            Btn { compact: true; text: tr("Export for 3DS"); accessibleName: tr("Export the save for Checkpoint on the 3DS"); onClicked: app.exportSave() }
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: tr("A 3DS game keeps its numbers little-endian. Change one thing at a time and test it: a wrong value can make the game start a new save.")
+                                            color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap
+                                        }
+                                    }
                                 }
-                                Pill {
-                                    id: forget
-                                    x: 66; y: 0; width: 72; height: 30; fontSize: 15
-                                    text: "Remove"; accessibleName: "Remove " + modelData.name + " from your games"; tone: "red"
-                                    opacity: libTile.showRemove ? 1 : 0
-                                    enabled: libTile.showRemove  // a hidden one takes no click; focus on the tile shows it, so Tab reaches it next
-                                    onClicked: app.forgetGame(modelData.path)
+
+                                // -- look and sound
+                                ColumnLayout {
+                                    visible: gamePage.tab === "look"
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    RowLayout {
+                                        Layout.fillWidth: true; Layout.bottomMargin: 8
+                                        spacing: 6
+                                        Label { text: tr("Start-up screens"); color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.rightMargin: 6 }
+                                        Btn { compact: true; tone: "chip"; text: "Virtual Console"; accessibleName: "As the Virtual Console shows a game"; selected: app.artStyle === "console"; role: Accessible.RadioButton; onClicked: app.setArtStyle("console") }
+                                        Btn { compact: true; tone: "chip"; text: tr("Art only"); accessibleName: "Art on its own"; selected: app.artStyle === "picture"; role: Accessible.RadioButton; onClicked: app.setArtStyle("picture") }
+                                        Item { Layout.fillWidth: true }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true; Layout.bottomMargin: 6
+                                        spacing: 14
+                                        ColumnLayout {
+                                            spacing: 4
+                                            RoundImage { Layout.preferredWidth: 192; Layout.preferredHeight: 108; radius: 10; source: app.hasArt ? app.artUrl : ""; fallback: tr("The game's own icon") }
+                                            Label { text: tr("TV start-up"); color: pal.muted; font.pixelSize: 12 }
+                                        }
+                                        ColumnLayout {
+                                            spacing: 4
+                                            RoundImage { Layout.preferredWidth: 108; Layout.preferredHeight: 108; radius: 10; source: app.tileUrl || app.icon; fallback: app.gameName }
+                                            Label { text: tr("Wii U Menu icon"); color: pal.muted; font.pixelSize: 12 }
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                    }
+                                    // other art to choose from: SteamGridDB's banners, GameTDB's cover, the title screen
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.bottomMargin: 8
+                                        spacing: 6
+                                        visible: app.coverState !== ""
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: app.coverState === "looking" ? tr("Looking for pictures...")
+                                                : app.coverState === "badkey" ? tr("SteamGridDB turned the key down. Check it under Settings.")
+                                                : app.coverState === "failed" || app.coverChoices.length === 0 ? tr("No pictures found. With a SteamGridDB key (Settings) there are more.")
+                                                : tr("Click one to use it as the start-up art.")
+                                            color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap
+                                        }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Repeater {
+                                                model: app.coverChoices
+                                                Item {
+                                                    required property var modelData
+                                                    width: 176; height: 112
+                                                    RoundImage { anchors.fill: parent; anchors.margins: 3; radius: 8; source: modelData.url; fallback: modelData.source }
+                                                    Rectangle { anchors.fill: parent; radius: 11; color: "transparent"; border.color: app.artUrl === modelData.url ? pal.accent : pal.line; border.width: app.artUrl === modelData.url ? 3 : 1 }
+                                                    Badge { x: 8; y: parent.height - height - 8; text: modelData.source; tone: "info" }
+                                                    Hit { name: tr("Use this picture") + ": " + modelData.source; ringRadius: 11; onActivated: app.pickCover(modelData.path) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SRow {
+                                        title: tr("Start-up art"); sub: tr(app.artText); dot: app.hasArt ? "ok" : "idle"
+                                        Btn { compact: true; text: tr("More choices"); accessibleName: tr("Show more pictures to choose from"); enabled: app.coverState !== "looking"; onClicked: app.findCoverChoices() }
+                                        Btn { compact: true; text: tr("Choose"); accessibleName: tr("Choose start-up art"); onClicked: app.chooseArt() }
+                                        Btn { compact: true; text: tr("Default"); accessibleName: tr("Restore the default art"); visible: app.artOwn; onClicked: app.findArt() }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: tr("Remove the art and icon"); tone: "danger"; visible: app.hasArt; onClicked: app.removeArt() }
+                                    }
+                                    SRow {
+                                        title: tr("Wii U Menu icon"); sub: tr(app.iconText); dot: app.hasIconArt ? "ok" : "idle"
+                                        Btn { compact: true; text: tr("Choose"); accessibleName: tr("Choose a Wii U Menu icon"); onClicked: app.chooseIcon() }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: tr("Remove the icon picture"); tone: "danger"; visible: app.hasIconArt; onClicked: app.removeIcon() }
+                                    }
+                                    SRow {
+                                        title: tr("GamePad start-up"); sub: tr(app.padArtText); dot: app.hasPadArt ? "ok" : "idle"
+                                        Btn { compact: true; text: tr("Choose"); accessibleName: tr("Choose a GamePad start-up picture"); onClicked: app.choosePadArt() }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: tr("Remove the GamePad picture"); tone: "danger"; visible: app.hasPadArt; onClicked: app.removePadArt() }
+                                    }
+                                    SRow {
+                                        title: tr("GamePad bezel"); sub: tr(app.bezelText); dot: app.hasBezel ? "ok" : "idle"
+                                        Btn { compact: true; text: tr("Choose"); accessibleName: tr("Choose a GamePad bezel"); onClicked: app.chooseBezel() }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: tr("Remove the bezel"); tone: "danger"; visible: app.hasBezel; onClicked: app.removeBezel() }
+                                    }
+                                    Label { text: tr("Sound"); color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.topMargin: 18; Layout.bottomMargin: 4 }
+                                    SRow {
+                                        title: tr("This game's start-up sound")
+                                        sub: app.hasGameSound ? tr("Its own sound, for this game only") : app.soundSet ? tr("Your default sound (Settings)") : tr("None: the game starts silently")
+                                        dot: app.hasGameSound ? "ok" : "idle"
+                                        Btn { compact: true; text: "▶"; accessibleName: tr("Play this game's sound"); visible: app.hasGameSound; onClicked: app.previewSound("game") }
+                                        Btn { compact: true; text: tr("Game's jingle"); accessibleName: tr("Use the game's own HOME Menu jingle"); tip: tr("The short tune the 3DS plays when the game's banner opens"); onClicked: app.useGameJingle() }
+                                        Btn { compact: true; text: tr("Choose WAV"); accessibleName: tr("Choose this game's start-up sound"); onClicked: app.chooseGameSound() }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: tr("Remove the game's sound"); tone: "danger"; visible: app.hasGameSound; onClicked: app.removeGameSound() }
+                                    }
+                                    SRow {
+                                        title: tr("Default start-up sound")
+                                        sub: app.soundSet ? tr("Plays for every game without a sound of its own") : tr("None set")
+                                        dot: app.soundSet ? "ok" : "idle"
+                                        Btn { compact: true; text: "▶"; accessibleName: tr("Play the default sound"); visible: app.soundSet; onClicked: app.previewSound("default") }
+                                        Btn { compact: true; text: tr("Choose WAV"); accessibleName: "Choose the start-up sound"; onClicked: app.chooseSound() }
+                                        Btn { compact: true; text: tr("Remove"); accessibleName: "Remove the start-up sound"; tone: "danger"; visible: app.soundSet; onClicked: app.removeSound() }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true; Layout.topMargin: 10
+                                        text: tr("A WAV file becomes the Wii U's .btsnd when you choose it.")
+                                        color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap
+                                    }
+                                }
+
+                                // -- where it goes
+                                ColumnLayout {
+                                    visible: gamePage.tab === "dest"
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    SRow {
+                                        title: tr("Output format")
+                                        ComboBox {
+                                            property var keys: ["wup", "wup-update", "homebrew"]
+                                            model: [tr("WUP install"), tr("WUP update"), tr("Homebrew")]
+                                            currentIndex: keys.indexOf(app.outputFormat)
+                                            onActivated: index => app.setOutputFormat(keys[index])
+                                        }
+                                    }
+                                    SRow {
+                                        visible: app.outputFormat === "wup-update"
+                                        title: tr("Installed base manifest")
+                                        sub: app.wupBaseText
+                                        Btn { compact: true; text: tr("Choose"); onClicked: app.chooseWupBase() }
+                                    }
+                                    SRow {
+                                        visible: app.outputFormat === "wup-update"
+                                        title: tr("WUP update contents")
+                                        ComboBox {
+                                            model: [tr("Binary only"), tr("Binary + shaders")]
+                                            currentIndex: app.wupUpdateParts === "binary" ? 0 : 1
+                                            onActivated: index => app.setWupUpdateParts(index === 0 ? "binary" : "both")
+                                        }
+                                    }
+                                    SRow {
+                                        visible: app.outputFormat !== "homebrew"
+                                        title: app.outputFormat === "wup-update" ? tr("Update version") : tr("Base version")
+                                        SpinBox {
+                                            editable: true; from: app.outputFormat === "wup-update" ? 1 : 0; to: 65535
+                                            value: app.outputFormat === "wup-update" ? app.wupUpdateVersion : app.wupBaseVersion
+                                            onValueModified: app.outputFormat === "wup-update" ? app.setWupUpdateVersion(value) : app.setWupBaseVersion(value)
+                                        }
+                                    }
+                                    SRow {
+                                        visible: app.outputFormat === "homebrew"
+                                        title: tr("Homebrew contents")
+                                        ComboBox {
+                                            property var keys: ["full", "binary", "shaders", "both"]
+                                            model: [tr("Full game"), tr("Binary only"), tr("Shaders only"), tr("Binary + shaders")]
+                                            currentIndex: keys.indexOf(app.homebrewParts)
+                                            onActivated: index => app.setHomebrewParts(keys[index])
+                                        }
+                                    }
+                                    Repeater {
+                                        model: app.cards
+                                        Rectangle {
+                                            required property var modelData
+                                            readonly property bool chosen: app.target === "card" && !!modelData.chosen
+                                            Layout.fillWidth: true
+                                            implicitHeight: 56
+                                            radius: 12
+                                            color: chosen ? pal.navActive : pal.panel
+                                            border.color: chosen ? pal.accent : pal.line
+                                            border.width: chosen ? 2 : 1
+                                            Label { x: 16; anchors.verticalCenter: parent.verticalCenter; text: tr("SD card") + "  " + modelData.label; color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold }
+                                            Badge { visible: !!modelData.wiiu; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; text: tr("Wii U card"); tone: "info" }
+                                            Hit { name: tr("SD card") + " " + modelData.label; role: Accessible.RadioButton; checked: parent.chosen; ringRadius: 12; onActivated: app.pickCard(modelData.path) }
+                                        }
+                                    }
+                                    Label { visible: app.cards.length === 0; text: tr("No SD card found. Put one in, then look again."); color: pal.muted; font.pixelSize: 13 }
+                                    Rectangle {
+                                        readonly property bool chosen: app.target === "wiiu"
+                                        Layout.fillWidth: true
+                                        implicitHeight: 56
+                                        radius: 12
+                                        color: chosen ? pal.navActive : pal.panel
+                                        border.color: chosen ? pal.accent : pal.line
+                                        border.width: chosen ? 2 : 1
+                                        Column {
+                                            x: 16; anchors.verticalCenter: parent.verticalCenter
+                                            Label { text: tr("Straight to the Wii U, over the network"); color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold }
+                                            Label { text: app.wiiuAddress ? tr("Wii U at") + " " + app.wiiuAddress + " · ftpiiu" : tr("Set the Wii U's address in Settings"); color: pal.muted; font.pixelSize: 12 }
+                                        }
+                                        Hit { name: tr("Straight to the Wii U, over the network"); role: Accessible.RadioButton; checked: parent.chosen; ringRadius: 12; onActivated: app.setTarget("wiiu") }
+                                        Btn { anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; compact: true; text: tr("Settings"); accessibleName: tr("Wii U address settings"); onClicked: win.page = "settings" }
+                                    }
+                                    Rectangle {
+                                        readonly property bool chosen: app.target === "folder"
+                                        Layout.fillWidth: true
+                                        implicitHeight: 56
+                                        radius: 12
+                                        color: chosen ? pal.navActive : pal.panel
+                                        border.color: chosen ? pal.accent : pal.line
+                                        border.width: chosen ? 2 : 1
+                                        Label { x: 16; anchors.verticalCenter: parent.verticalCenter; text: tr("A folder on this PC"); color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold }
+                                        Hit { name: tr("A folder on this PC"); role: Accessible.RadioButton; checked: parent.chosen; ringRadius: 12; onActivated: app.setTarget("folder") }
+                                        Btn { anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; compact: true; text: tr("Choose folder"); onClicked: app.chooseFolder() }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label { text: app.destText; color: pal.muted; font.pixelSize: 13; Layout.fillWidth: true; elide: Text.ElideMiddle }
+                                        Btn { compact: true; text: tr("Look again"); accessibleName: tr("Look again for SD cards"); onClicked: app.refreshCards() }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: tr("Afterwards: put the card in your Wii U and install with WUP Installer GX2. If an older build of the game is installed, delete that first.")
+                                        color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap
+                                    }
+                                }
+
+                                // -- advanced
+                                ColumnLayout {
+                                    visible: gamePage.tab === "adv"
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    SRow {
+                                        line: false
+                                        title: tr("Game language"); sub: tr("Used when the game supports it")
+                                        ComboBox {
+                                            width: 200
+                                            Accessible.name: "Game language"
+                                            model: app.gameLanguages
+                                            currentIndex: app.gameLanguage ? app.gameLanguages.indexOf(app.gameLanguage) : 0
+                                            onActivated: app.setGameLanguage(currentText)
+                                        }
+                                    }
+                                    SRow {
+                                        title: tr("Remembered for this game"); sub: tr("Its update, DLC, mod and language come back when you open it again.")
+                                        Btn { compact: true; text: tr("Forget"); accessibleName: tr("Forget what's remembered for this game"); onClicked: app.resetGameOptions() }
+                                    }
+                                    SRow {
+                                        title: tr("In-game menu"); sub: app.gameMenu ? tr("On, for every game you build. Its shortcut is under Settings.") : tr("Off: left out of the games you build.")
+                                        Btn { compact: true; text: tr("Settings"); onClicked: win.page = "settings" }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Repeater {
-                    model: gamesPage.viewMode === "library" ? [
-                        { title: "Complete on Wii U", platform: "wiiu", status: "Complete", light: "cyan" },
-                        { title: "Plays on Wii U", platform: "wiiu", status: "Plays", light: "grey" },
-                        { title: "Plays in Cemu", platform: "cemu", status: "Plays", light: "grey" }
-                    ] : []
-                    Card {
-                        id: tier
-                        readonly property var section: modelData
-                        width: 1030
-                        visible: tierRows.count > 0
-                        title: section.title
-                        titleColor: section.light === "cyan" ? pal.cyanText : pal.title
+                    // what this build will be, and the buttons
+                    Panel {
+                        Layout.fillWidth: false
+                        Layout.preferredWidth: win.narrow ? 250 : 300
+                        Layout.alignment: Qt.AlignTop
+                        title: tr("This build")
                         Repeater {
-                            id: tierRows
-                            model: app.compatList.filter(g => g[tier.section.platform + "_status"] === tier.section.status)
-                            NoteRow { label: modelData.name; sub: modelData[tier.section.platform + "_note"]; light: tier.section.light }
+                            model: [
+                                { k: tr("Update"), v: app.hasUpdate ? tr("Yes") : tr("No") },
+                                { k: "DLC", v: app.hasDlc ? tr("Yes") : tr("No") },
+                                { k: tr("Mod"), v: app.hasMod ? tr("Yes") : tr("No") },
+                                { k: tr("Save"), v: app.hasSave ? tr("Yes") : tr("No") },
+                                { k: tr("Start-up"), v: app.artStyle === "console" ? "Virtual Console" : tr("Art only") },
+                                { k: tr("Goes to"), v: tr(app.destText) || tr("Not chosen") }
+                            ]
+                            RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Label { text: modelData.k; color: pal.muted; font.pixelSize: 13; Layout.preferredWidth: 80 }
+                                Label { text: modelData.v; color: pal.text; font.pixelSize: 13; font.weight: Font.Medium; Layout.fillWidth: true; elide: Text.ElideMiddle }
+                            }
+                        }
+                        Rectangle {
+                            visible: win.missingFiles
+                            Layout.fillWidth: true
+                            implicitHeight: miss.implicitHeight + 16
+                            radius: 10
+                            color: pal.dangerBg
+                            Label {
+                                id: miss
+                                x: 10; y: 8; width: parent.width - 20
+                                text: tr("Some files are missing. Settings shows which.")
+                                color: pal.dangerFg; font.pixelSize: 12; wrapMode: Text.WordWrap
+                            }
+                            Hit { name: tr("Settings"); onActivated: win.page = "settings" }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: tr("The first build takes a while: the code is recompiled and the shaders compiled ahead. Building again reuses what's cached.")
+                            color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap
+                        }
+                        Btn {
+                            Layout.fillWidth: true
+                            implicitHeight: 48
+                            text: tr("Build It!"); accessibleName: "Build It!"
+                            tone: "primary"
+                            enabled: !win.busy
+                            onClicked: app.build()
+                        }
+                        Btn {
+                            Layout.fillWidth: true
+                            text: tr("Add to queue")
+                            enabled: !win.busy
+                            onClicked: app.enqueueBuild()
                         }
                     }
                 }
-                Card {
-                    width: 1030
-                    visible: gamesPage.viewMode === "compat"
-                    title: "Compatibility List"
-                    subtitle: "Gameplay results are tracked separately for Wii U and Cemu. Limited checks cover startup or setup scenes."
-                    Row {
-                        x: 24
-                        spacing: 10
-                        bottomPadding: 8
-                        Pill {
-                            text: "All Platforms"
-                            accessibleName: "Show all platforms"
-                            tone: gamesPage.platformFilter === "all" ? "cyan" : "grey"
-                            fontSize: 15
-                            implicitHeight: 32
-                            onClicked: gamesPage.platformFilter = "all"
-                        }
-                        Pill {
-                            text: "Plays on Wii U"
-                            accessibleName: "Show games playtested on Wii U"
-                            tone: gamesPage.platformFilter === "wiiu" ? "cyan" : "grey"
-                            fontSize: 15
-                            implicitHeight: 32
-                            onClicked: gamesPage.platformFilter = "wiiu"
-                        }
-                        Pill {
-                            text: "Plays in Cemu"
-                            accessibleName: "Show games playtested in Cemu"
-                            tone: gamesPage.platformFilter === "cemu" ? "cyan" : "grey"
-                            fontSize: 15
-                            implicitHeight: 32
-                            onClicked: gamesPage.platformFilter = "cemu"
+            }
+
+            // ---------------- builds: the one running, the queue, and the history
+            Page {
+                id: buildsPage
+                anchors.fill: parent
+                visible: win.page === "builds"
+                Header { title: tr("Builds") }
+                Panel {
+                    visible: app.view !== "form" || app.building
+                    title: app.view === "failed" ? tr("The build stopped") : app.view === "done" ? tr("Ready to install!") : tr("Building now")
+                    sub: app.view === "building" ? app.buildName : app.resultText
+                    RowLayout {
+                        visible: app.stages.length > 0 && app.view !== "done"
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: app.stages
+                            ColumnLayout {
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                spacing: 6
+                                Rectangle {
+                                    Layout.fillWidth: true; implicitHeight: 6; radius: 3
+                                    color: index < app.stage ? pal.accent : index === app.stage ? (app.failed ? pal.red : pal.accentText) : pal.line
+                                    SequentialAnimation on opacity {
+                                        running: index === app.stage && app.building
+                                        loops: Animation.Infinite
+                                        onRunningChanged: if (!running) parent.opacity = 1
+                                        NumberAnimation { to: 0.4; duration: 600 }
+                                        NumberAnimation { to: 1; duration: 600 }
+                                    }
+                                }
+                                Label { text: tr(modelData); color: index <= app.stage ? pal.text : pal.muted; font.pixelSize: 12; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                            }
                         }
                     }
+                    RowLayout {
+                        visible: app.view === "building"
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Bar { Layout.fillWidth: true; value: app.progress }
+                        Label { text: Math.round(app.progress * 100) + "%"; color: pal.text; font.pixelSize: 13 }
+                    }
+                    Label { visible: app.view === "building"; text: app.detail; color: pal.muted; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Label {
+                        visible: app.view === "building" && app.notify
+                        text: tr("You get a Windows notification when it ends, also with the window minimised.")
+                        color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Btn { text: win.showLog ? tr("Hide details") : tr("Details"); visible: app.view !== "done"; onClicked: win.showLog = !win.showLog }
+                        Btn { text: tr("Cancel"); tone: "danger"; visible: app.view === "building" && !app.queueRunning; enabled: app.building; onClicked: app.cancel() }
+                        Btn { text: tr("Open folder"); tone: "primary"; visible: app.view === "done"; enabled: !win.busy; onClicked: app.openFolder() }
+                        Btn { text: tr("Build another"); visible: app.view === "done"; enabled: !win.busy; onClicked: { app.back(); win.page = "games" } }
+                        Btn { text: tr("Back"); visible: app.view === "failed"; enabled: !win.busy; onClicked: { app.back(); win.page = "game" } }
+                    }
+                    LogPanel { visible: win.showLog && app.view !== "done" }
+                }
+                Panel {
+                    visible: app.view === "form" && !app.building
+                    title: tr("No build running")
+                    sub: tr("Open a game and press Build It!, or build one again from Your games.")
+                    Btn { text: tr("Your games"); onClicked: win.page = "games" }
+                }
+                Panel {
+                    visible: app.queueItems.length > 0
+                    title: tr("Queue")
+                    sub: tr("Each game builds with the options it had when you added it.")
+                    Repeater {
+                        model: app.queueItems
+                        SRow {
+                            required property var modelData
+                            required property int index
+                            title: modelData.name
+                            sub: tr(modelData.status) + (modelData.detail ? " · " + modelData.detail : "")
+                            dot: modelData.status === "Done" || modelData.status === "Building" ? "ok" : modelData.status === "Failed" ? "bad" : "idle"
+                            Btn {
+                                compact: true; text: tr("Remove"); tone: "danger"
+                                accessibleName: "Remove " + modelData.name + " from the queue"
+                                visible: modelData.status === "Queued"
+                                enabled: !win.busy
+                                onClicked: app.removeQueued(index)
+                            }
+                        }
+                    }
+                    Row {
+                        spacing: 8
+                        Btn {
+                            text: app.queueRunning ? tr("Stop queue") : tr("Run queue")
+                            tone: app.queueRunning ? "danger" : "primary"
+                            enabled: app.queueRunning || (!win.busy && app.queuePending > 0)
+                            onClicked: app.queueRunning ? app.cancel() : app.startQueue()
+                        }
+                        Btn { text: tr("Clear queue"); enabled: !win.busy; onClicked: app.clearQueue() }
+                    }
+                }
+                Panel {
+                    title: tr("History")
+                    sub: app.history.length ? "" : tr("Builds that finished show up here.")
+                    Repeater {
+                        model: app.history
+                        SRow {
+                            required property var modelData
+                            required property int index
+                            title: modelData.name
+                            sub: (modelData.ok ? tr("Done") : tr("Failed")) + " · " + modelData.when + (modelData.duration ? " · " + modelData.duration : "")
+                                 + (modelData.dest ? " · " + modelData.dest : "") + (modelData.ok ? "" : "\n" + modelData.detail)
+                            dot: modelData.ok ? "ok" : "bad"
+                            Btn { compact: true; text: tr("Open folder"); visible: modelData.ok; onClicked: app.openHistoryFolder(index) }
+                            Btn { compact: true; text: tr("Report a problem"); tone: "ghost"; visible: !modelData.ok; onClicked: app.reportProblem(index) }
+                            Btn { compact: true; text: tr("Build again"); accessibleName: tr("Build again") + ": " + modelData.name; enabled: !win.busy && !win.missingFiles; onClicked: app.rebuildGame(modelData.path) }
+                        }
+                    }
+                    Btn { visible: app.history.length > 0; compact: true; tone: "ghost"; text: tr("Clear history"); enabled: !win.busy; onClicked: app.clearHistory() }
+                }
+            }
+
+            // ---------------- the compatibility list
+            Page {
+                id: compatPage
+                objectName: "compatPage"  // test_window.py filters it
+                anchors.fill: parent
+                visible: win.page === "compat"
+                property string platformFilter: "all"
+                property string query: ""
+                onPlatformFilterChanged: contentY = 0
+                Header {
+                    title: tr("Compatibility")
+                    sub: tr("Playtests on a Wii U and in Cemu. Limited checks cover start-up or setup scenes. With a mod, every game counts as untested.")
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TextField {
+                        width: 220; height: 36
+                        placeholderText: tr("Search")
+                        Accessible.name: tr("Search the list")
+                        color: pal.text; placeholderTextColor: pal.muted
+                        background: Rectangle { radius: 9; color: pal.panel; border.color: parent.activeFocus ? pal.accent : pal.line }
+                        onTextChanged: compatPage.query = text
+                    }
+                    Btn { compact: true; tone: "chip"; text: tr("All platforms"); accessibleName: "Show all platforms"; selected: compatPage.platformFilter === "all"; onClicked: compatPage.platformFilter = "all" }
+                    Btn { compact: true; tone: "chip"; text: tr("Plays on Wii U"); accessibleName: "Show games playtested on Wii U"; selected: compatPage.platformFilter === "wiiu"; onClicked: compatPage.platformFilter = "wiiu" }
+                    Btn { compact: true; tone: "chip"; text: tr("Plays in Cemu"); accessibleName: "Show games playtested in Cemu"; selected: compatPage.platformFilter === "cemu"; onClicked: compatPage.platformFilter = "cemu" }
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 44
+                    radius: 12
+                    color: pal.panel
+                    border.color: pal.line
+                    Rectangle { x: 14; width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: app.compatState === "failed" ? pal.red : app.compatFetched ? pal.okDot : pal.track }
+                    Label {
+                        x: 30; width: parent.width - 30 - refreshBtn.width - 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        elide: Text.ElideRight
+                        color: pal.text; font.pixelSize: 13
+                        text: app.compatState === "checking" ? tr("Looking on GitHub...")
+                            : app.compatState === "failed" ? tr("GitHub couldn't be reached. This is the list this Builder came with.")
+                            : app.compatFetched ? tr("Updated from GitHub") + " " + app.compatFetched
+                            : tr("The list this Builder came with. New playtests come from GitHub without a new app.")
+                    }
+                    Btn { id: refreshBtn; compact: true; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; text: tr("Check now"); accessibleName: tr("Check GitHub for a newer list"); enabled: app.compatState !== "checking"; onClicked: app.refreshCompat() }
+                }
+                Panel {
+                    padding: 0
                     Repeater {
                         model: app.compatList.filter(g => {
-                            if (gamesPage.platformFilter === "wiiu") return g.wiiu_status === "Complete" || g.wiiu_status === "Plays";
-                            if (gamesPage.platformFilter === "cemu") return g.cemu_status === "Plays";
+                            if (compatPage.query && g.name.toLowerCase().indexOf(compatPage.query.toLowerCase()) < 0) return false;
+                            if (compatPage.platformFilter === "wiiu") return g.wiiu_status === "Complete" || g.wiiu_status === "Plays";
+                            if (compatPage.platformFilter === "cemu") return g.cemu_status === "Plays";
                             return true;
                         })
                         Item {
                             id: cRow
+                            required property var modelData
+                            required property int index
                             objectName: "compatibilityRow"
-                            width: 1030
-                            height: Math.max(54, colDetails.implicitHeight + 14)
-                            Light {
-                                x: 26; y: 14
-                                tone: modelData.wiiu_status === "Complete" ? "cyan" : (modelData.wiiu_status === "Plays" || modelData.cemu_status === "Plays") ? "green" : "grey"
-                            }
-                            Column {
-                                id: colDetails
-                                x: 64; y: 4
-                                width: 1030 - 64 - 310
-                                Label {
-                                    width: parent.width
-                                    text: modelData.name
-                                    color: pal.label
-                                    font.pixelSize: 18
-                                    wrapMode: Text.WordWrap
-                                }
+                            Layout.fillWidth: true
+                            implicitHeight: rowCol.implicitHeight + 24
+                            Rectangle { visible: cRow.index > 0; width: parent.width; height: 1; color: pal.line }
+                            ColumnLayout {
+                                id: rowCol
+                                x: 20; y: 12; width: parent.width - 40 - badges.width - 12
+                                spacing: 3
+                                Label { text: cRow.modelData.name; color: pal.text; font.pixelSize: 14; font.weight: Font.DemiBold; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                                 Repeater {
                                     model: [
-                                        { platform: "Wii U", filter: "wiiu", note: modelData.wiiu_note },
-                                        { platform: "Cemu", filter: "cemu", note: modelData.cemu_note }
+                                        { platform: "Wii U", filter: "wiiu", note: cRow.modelData.wiiu_note },
+                                        { platform: "Cemu", filter: "cemu", note: cRow.modelData.cemu_note }
                                     ]
                                     Label {
-                                        width: colDetails.width
+                                        required property var modelData
+                                        Layout.fillWidth: true
                                         text: modelData.platform + " · " + modelData.note
-                                        color: pal.subLabel
-                                        font.pixelSize: 15
-                                        wrapMode: Text.WordWrap
-                                        visible: modelData.note.length > 0 && (gamesPage.platformFilter === "all" || gamesPage.platformFilter === modelData.filter)
+                                        color: pal.muted; font.pixelSize: 13; wrapMode: Text.WordWrap
+                                        visible: modelData.note.length > 0 && (compatPage.platformFilter === "all" || compatPage.platformFilter === modelData.filter)
                                     }
                                 }
                             }
-                            Row {
-                                x: 1030 - 300; y: 10
-                                spacing: 8
-                                PlatformBadge {
-                                    platform: "Wii U"
-                                    status: modelData.wiiu_status
-                                    tone: modelData.wiiu_status === "Complete" ? "cyan" : modelData.wiiu_status === "Plays" ? "green" : "grey"
-                                }
-                                PlatformBadge {
-                                    platform: "Cemu"
-                                    status: modelData.cemu_status
-                                    tone: modelData.cemu_status === "Plays" ? "cyan" : "grey"
-                                }
+                            Column {
+                                id: badges
+                                anchors.right: parent.right; anchors.rightMargin: 20; y: 12
+                                spacing: 6
+                                Badge { text: "Wii U: " + stTr(cRow.modelData.wiiu_status); tone: statusTone(cRow.modelData.wiiu_status); anchors.right: parent.right }
+                                Badge { text: "Cemu: " + stTr(cRow.modelData.cemu_status); tone: statusTone(cRow.modelData.cemu_status); anchors.right: parent.right }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // ---- the Help page: questions and answers, about, the theme
-        Flickable {
-            id: helpPage
-            Item { id: helpStart }
-            x: 190; y: 100; width: 1090; height: 620
-            visible: win.page === "help"
-            contentHeight: helpCol.height + 40
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: Thumb { }
-            Column {
-                id: helpCol
-                x: 20; y: 12
-                spacing: 34
-                Card {
-                    width: 1030
-                    title: "Questions and answers"
-                    subtitle: app.faq.length ? "Tap a question to see its answer." : "No questions and answers came with this copy of the builder."
+            // ---------------- settings
+            Page {
+                id: settingsPage
+                anchors.fill: parent
+                visible: win.page === "settings"
+                Header { title: tr("Settings") }
+                UpdateCard { }
+                Panel {
+                    title: tr("Your files")
+                    sub: tr("They stay on this PC. The Builder never shows or keeps keys.")
+                    enabled: !win.busy
+                    SRow {
+                        title: tr("3DS keys"); sub: tr(app.keysText); dot: app.keysOk ? "ok" : app.keysNeeded ? "bad" : "idle"; mono: app.keysOk
+                        Btn { compact: true; tone: "ghost"; text: tr("What is this?"); accessibleName: "Info: 3DS keys"; onClicked: app.explain("keys") }
+                        Btn { compact: true; text: tr("Folder"); accessibleName: "Choose the 3DS keys folder"; onClicked: app.chooseKeys() }
+                    }
+                    SRow {
+                        title: "Wii U otp.bin"; sub: tr(app.otpText); dot: app.otpOk ? "ok" : "bad"; mono: app.otpOk
+                        Btn { compact: true; tone: "ghost"; text: tr("What is this?"); accessibleName: "Info: otp.bin"; onClicked: app.explain("otp") }
+                        Btn { compact: true; text: tr("File"); accessibleName: "Choose otp.bin"; onClicked: app.chooseOtp() }
+                    }
+                    SRow {
+                        title: tr("3DS system files"); sub: tr(app.sysText); dot: app.sysOk ? "ok" : "bad"
+                        Btn { compact: true; tone: "ghost"; text: tr("What is this?"); accessibleName: "Info: 3DS system files"; onClicked: app.explain("system") }
+                        Btn { compact: true; text: tr("Folder"); accessibleName: "Choose the 3DS system files folder"; onClicked: app.chooseSystem() }
+                    }
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: win.narrow ? 1 : 2
+                    columnSpacing: 18
+                    rowSpacing: 18
+                    Panel {
+                        Layout.alignment: Qt.AlignTop
+                        title: tr("Language")
+                        sub: tr("Follows Windows unless you choose one. Texts without a translation stay English.")
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Btn {
+                                compact: true; tone: "chip"; role: Accessible.RadioButton
+                                text: tr("System") + " (" + (app.uiLanguages.find(l => l.code === app.systemLanguage) || { name: "English" }).name + ")"
+                                accessibleName: "Follow Windows' language"
+                                selected: app.uiLanguage === "system"
+                                onClicked: app.setLanguage("system")
+                            }
+                            Repeater {
+                                model: app.uiLanguages
+                                Btn {
+                                    required property var modelData
+                                    compact: true; tone: "chip"; role: Accessible.RadioButton
+                                    text: modelData.name
+                                    selected: app.uiLanguage === modelData.code
+                                    onClicked: app.setLanguage(modelData.code)
+                                }
+                            }
+                        }
+                    }
+                    Panel {
+                        Layout.alignment: Qt.AlignTop
+                        title: tr("Sound")
+                        sub: tr("A click for what you press, and calm music behind the window. Both are made by the Builder itself.")
+                        SRow {
+                            line: false
+                            title: tr("Clicks and chimes")
+                            Toggle { on: app.soundFx; accessibleName: tr("Clicks and chimes"); onToggled: (on) => app.setSoundFx(on) }
+                        }
+                        Slider {
+                            Layout.fillWidth: true
+                            visible: app.soundFx
+                            from: 0; to: 100; stepSize: 5
+                            value: app.fxVolume
+                            Accessible.name: tr("Volume of the clicks")
+                            onMoved: app.setFxVolume(value)
+                        }
+                        SRow {
+                            title: tr("Background music")
+                            Toggle { on: app.soundMusic; accessibleName: tr("Background music"); onToggled: (on) => app.setSoundMusic(on) }
+                        }
+                        Slider {
+                            Layout.fillWidth: true
+                            visible: app.soundMusic
+                            from: 0; to: 100; stepSize: 5
+                            value: app.musicVolume
+                            Accessible.name: tr("Volume of the music")
+                            onMoved: app.setMusicVolume(value)
+                        }
+                    }
+                    Panel {
+                        Layout.alignment: Qt.AlignTop
+                        title: tr("Appearance")
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Btn { compact: true; tone: "chip"; role: Accessible.RadioButton; text: tr("System"); accessibleName: "System theme"; selected: app.themeMode === "system"; onClicked: app.setThemeMode("system") }
+                            Btn { compact: true; tone: "chip"; role: Accessible.RadioButton; text: tr("Light"); accessibleName: "Light theme"; selected: app.themeMode === "light"; onClicked: app.setThemeMode("light") }
+                            Btn { compact: true; tone: "chip"; role: Accessible.RadioButton; text: tr("Dark"); accessibleName: "Dark theme"; selected: app.themeMode === "dark"; onClicked: app.setThemeMode("dark") }
+                        }
+                        SRow {
+                            title: tr("Notify me when a build ends"); sub: tr("A Windows notification, when the window isn't in front")
+                            Toggle { on: app.notify; accessibleName: tr("Notify me when a build ends"); onToggled: (on) => app.setNotify(on) }
+                        }
+                        SRow {
+                            title: tr("Simple window"); sub: tr("A plain window with tabs and buttons")
+                            Btn { compact: true; text: tr("Switch"); accessibleName: "Switch to the simple window"; enabled: !app.building; onClicked: app.setLayout("simple") }
+                        }
+                    }
+                    Panel {
+                        Layout.alignment: Qt.AlignTop
+                        title: tr("Art and sound")
+                        SRow {
+                            line: false
+                            title: tr("Banners and icons")
+                            sub: app.artKeySet ? tr("From SteamGridDB, with your key. GameTDB's covers fill in where it has nothing.")
+                                               : tr("Covers from GameTDB. With a free SteamGridDB key (steamgriddb.com, Preferences, API) each game gets a wide banner.")
+                            Btn { compact: true; text: app.artKeySet ? tr("Key") : tr("Add key"); accessibleName: "SteamGridDB key"; onClicked: app.setArtKey() }
+                        }
+                        SRow {
+                            title: tr("Default start-up sound")
+                            sub: app.soundSet ? tr("Plays while a game starts") : tr("None: games start silently")
+                            dot: app.soundSet ? "ok" : "idle"
+                            Btn { compact: true; text: tr("Choose WAV"); accessibleName: "Choose the default start-up sound"; onClicked: app.chooseSound() }
+                            Btn { compact: true; text: tr("Remove"); accessibleName: "Remove the default start-up sound"; tone: "danger"; visible: app.soundSet; onClicked: app.removeSound() }
+                        }
+                    }
+                    Panel {
+                        Layout.alignment: Qt.AlignTop
+                        title: tr("In-game menu")
+                        SRow {
+                            line: false
+                            title: tr("Overlay on the TV and GamePad"); sub: app.gameMenu ? tr("In the games you build") : tr("Left out of the games you build")
+                            Toggle { on: app.gameMenu; accessibleName: "In-game menu"; onToggled: (on) => app.setGameMenu(on) }
+                        }
+                        SRow {
+                            visible: app.gameMenu
+                            enabled: !win.busy
+                            title: tr("Shortcut")
+                            sub: app.menuShortcut ? tr("Press both buttons together. Applies to new builds.") : tr("Default: click the left stick or press ZL + ZR.")
+                        }
+                        OverlayShortcut { visible: app.gameMenu; enabled: !win.busy; builder: app }
+                        SRow {
+                            title: tr("Menu style"); visible: app.gameMenu
+                            Btn { compact: true; text: tr("New"); onClicked: app.setMenuStyle("new") }
+                            Btn { compact: true; text: tr("Classic"); onClicked: app.setMenuStyle("classic") }
+                        }
+                        SRow {
+                            title: tr("Online Play")
+                            Btn { compact: true; text: tr("Set up SD card"); enabled: !win.busy; onClicked: app.configureOnline() }
+                        }
+                    }
+                    Panel {
+                        Layout.alignment: Qt.AlignTop
+                        title: tr("Wii U on the network")
+                        sub: tr("Games can go straight to the Wii U's SD card. On the Wii U: Aroma with the ftpiiu plugin on (L + D-Pad Down + Minus opens the plugin menu). Its address is shown there.")
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            TextField {
+                                id: wiiuField
+                                width: 170; height: 32
+                                text: app.wiiuAddress
+                                placeholderText: "192.168.1.23"
+                                Accessible.name: tr("The Wii U's address")
+                                color: pal.text; placeholderTextColor: pal.muted
+                                background: Rectangle { radius: 8; color: pal.panel2; border.color: parent.activeFocus ? pal.accent : pal.line }
+                                onEditingFinished: app.setWiiuAddress(text)
+                            }
+                            Btn { compact: true; text: tr("Test"); accessibleName: tr("Test the connection to the Wii U"); onClicked: { app.setWiiuAddress(wiiuField.text); app.testWiiu() } }
+                        }
+                        Label { visible: app.wiiuState.length > 0; Layout.fillWidth: true; text: tr(app.wiiuState); color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap }
+                    }
+                    Panel {
+                        Layout.alignment: Qt.AlignTop
+                        title: tr("Storage")
+                        SRow {
+                            line: false
+                            title: tr("Build folder"); sub: app.buildText
+                            Btn { compact: true; text: tr("Folder"); accessibleName: "Choose a folder for building games"; enabled: !app.building; onClicked: app.chooseBuild() }
+                            Btn { compact: true; text: tr("Default"); accessibleName: "Build in the usual folder"; visible: app.buildCustom; enabled: !app.building; onClicked: app.defaultBuild() }
+                        }
+                    }
+                    Panel {
+                        Layout.alignment: Qt.AlignTop
+                        title: tr("Updates")
+                        SRow {
+                            id: updatesRow
+                            readonly property string st: app.updateState
+                            line: false
+                            title: app.releaseTag ? "3Dii U Builder " + app.version : tr("A test build")
+                            sub: st === "checking" ? tr("Checking...") : st === "none" ? tr("Up to date.")
+                                : st === "downloading" || st === "unpacking" ? tr("The update is downloading.")
+                                : st === "ready" || st === "restarting" ? tr("The update is ready.")
+                                : ["available", "failed"].indexOf(st) >= 0 ? tr("An update is out.") : ""
+                            Btn { compact: true; text: tr("Check for updates"); enabled: app.updateState !== "checking"; onClicked: app.checkUpdate() }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: app.updateSetAside
+                            text: tr("An update didn't start on this PC before and was set aside. Check for updates to try it again.")
+                            color: pal.muted; font.pixelSize: 12; wrapMode: Text.WordWrap
+                        }
+                        Btn { compact: true; tone: "ghost"; text: tr("About and licences"); onClicked: app.about() }
+                    }
+                }
+            }
+
+            // ---------------- help
+            Page {
+                id: helpPage
+                anchors.fill: parent
+                visible: win.page === "help"
+                property string query: ""
+                Header {
+                    title: tr("Help")
+                    sub: app.faq.length ? tr("Questions and answers. Click one to open it.") : tr("No questions and answers came with this copy of the builder.")
+                    TextField {
+                        width: 240; height: 40
+                        placeholderText: tr("Search help")
+                        Accessible.name: tr("Search help")
+                        color: pal.text; placeholderTextColor: pal.muted
+                        background: Rectangle { radius: 9; color: pal.panel; border.color: parent.activeFocus ? pal.accent : pal.line }
+                        onTextChanged: helpPage.query = text
+                    }
+                }
+                Panel {
+                    padding: 0
                     Repeater {
                         model: app.faq
-                        Column {
-                            width: 1030
-                            CardRow {
-                                label: modelData.q
-                                light: win.openFaq === index ? "cyan" : "grey"
-                                tappable: true
-                                description: win.openFaq === index ? modelData.a : ""
-                                onTapped: win.openFaq = win.openFaq === index ? -1 : index
-                                Label { text: win.openFaq === index ? "−" : "+"; color: pal.title; font.pixelSize: 30; width: 30; horizontalAlignment: Text.AlignHCenter }
+                        ColumnLayout {
+                            id: qa
+                            required property var modelData
+                            required property int index
+                            readonly property bool open: win.openFaq === index
+                            readonly property bool matches: !helpPage.query || (modelData.q + " " + modelData.a).toLowerCase().indexOf(helpPage.query.toLowerCase()) >= 0
+                            visible: matches
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Item {
+                                Layout.fillWidth: true
+                                implicitHeight: Math.max(52, ql.implicitHeight + 24)
+                                Rectangle { visible: qa.index > 0; width: parent.width; height: 1; color: pal.line }
+                                Label { id: ql; x: 20; width: parent.width - 70; anchors.verticalCenter: parent.verticalCenter; text: qa.modelData.q; color: pal.text; font.pixelSize: 15; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
+                                Label { anchors.right: parent.right; anchors.rightMargin: 20; anchors.verticalCenter: parent.verticalCenter; text: qa.open ? "−" : "+"; color: pal.muted; font.pixelSize: 20 }
+                                Hit { name: qa.modelData.q; description: qa.open ? qa.modelData.a : ""; onActivated: win.openFaq = qa.open ? -1 : qa.index }
                             }
                             Label {
-                                x: 64; width: 1030 - 64 - 40
-                                visible: win.openFaq === index
-                                text: modelData.a; color: pal.label; font.pixelSize: 17; wrapMode: Text.WordWrap
-                                bottomPadding: 14
+                                visible: qa.open
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 20; Layout.rightMargin: 20; Layout.bottomMargin: 16
+                                text: qa.modelData.a; color: pal.muted; font.pixelSize: 14; wrapMode: Text.WordWrap
                             }
                         }
                     }
                 }
-                Card {
-                    width: 1030
-                    title: "Art and sound"
-                    subtitle: "What your games show and play on the Wii U."
-                    CardRow {
-                        label: "Banners and icons"
-                        sub: app.artKeySet ? "From SteamGridDB, with your key. GameTDB's covers fill in where it has nothing."
-                                           : "Covers from GameTDB. With a free SteamGridDB key (steamgriddb.com, Preferences, API) each game gets a banner and an icon from there."
-                        Pill { text: app.artKeySet ? "Key" : "Add key"; accessibleName: "SteamGridDB key"; tone: "cyan"; onClicked: app.setArtKey() }
-                    }
-                    CardRow {
-                        label: "Start-up screens"
-                        sub: app.artStyle === "console" ? "As the Wii U's Virtual Console shows a game: its art, its name and when it came out, before a drawing of the 3DS."
-                                                        : "A game's art on its own, filling the screen."
-                        Pill { text: "Art"; accessibleName: "Art on its own"; tone: app.artStyle === "picture" ? "cyan" : "grey"; onClicked: app.setArtStyle("picture") }
-                        Pill { text: "Virtual Console"; accessibleName: "As the Virtual Console shows a game"; tone: app.artStyle === "console" ? "cyan" : "grey"; onClicked: app.setArtStyle("console") }
-                    }
-                    CardRow {
-                        label: "In-game menu"
-                        sub: app.gameMenu ? "Show the overlay on the TV and GamePad." : "Left out of the games you build."
-                        Pill { text: "On"; accessibleName: "In-game menu on"; tone: app.gameMenu ? "cyan" : "grey"; onClicked: app.setGameMenu(true) }
-                        Pill { text: "Off"; accessibleName: "In-game menu off"; tone: app.gameMenu ? "grey" : "cyan"; onClicked: app.setGameMenu(false) }
-                    }
-                    CardRow {
-                        visible: app.gameMenu
-                        enabled: !win.busy
-                        label: "Overlay shortcut"
-                        sub: app.menuShortcut ? "Press both buttons together. Applies to new builds."
-                                              : "Default: click the left stick or press ZL + ZR. Applies to new builds."
-                        OverlayShortcut { builder: app }
-                    }
-                    CardRow {
-                        label: "Start-up sound"
-                        sub: app.soundSet ? "Your sound plays while a game starts." : "None: games start silently. Choose a WAV file to have one."
-                        Pill { text: "Choose"; accessibleName: "Choose the start-up sound"; tone: "cyan"; onClicked: app.chooseSound() }
-                        Pill { text: "Remove"; accessibleName: "Remove the start-up sound"; tone: "red"; visible: app.soundSet; onClicked: app.removeSound() }
-                    }
-                }
-                Card {
-                    width: 1030
-                    title: "About"
-                    subtitle: "3Dii U Builder " + app.version
-                    CardRow {
-                        label: "Version " + app.version; sub: "Free and open source. See the licenses and the software it includes."
-                        Pill { text: "About and licences"; onClicked: app.about() }
-                    }
-                    CardRow {
-                        label: "Window"; sub: "Switch between this window and a simple one with tabs and buttons."
-                        Pill { text: "This one"; accessibleName: "Keep this window"; tone: "cyan" }
-                        Pill { text: "Simple"; accessibleName: "Switch to the simple window"; enabled: !app.building; onClicked: app.setLayout("simple") }
-                    }
-                    CardRow {
-                        label: "Build folder"; sub: app.buildText
-                        Pill { text: "Folder"; accessibleName: "Choose a folder for building games"; tone: "cyan"; enabled: !app.building; onClicked: app.chooseBuild() }
-                        Pill { text: "Default"; accessibleName: "Build in the usual folder"; visible: app.buildCustom; enabled: !app.building; onClicked: app.defaultBuild() }
-                    }
-                    CardRow {
-                        id: updatesRow
-                        readonly property string st: app.updateState
-                        readonly property bool offered: ["available", "downloading", "unpacking", "ready", "restarting", "failed"].indexOf(st) >= 0
-                        label: app.releaseTag ? "Release " + app.version : "A test build"
-                        sub: st === "checking" ? "Checking..." : st === "none" ? "Up to date."  // also what a check that couldn't reach GitHub ends in
-                            : st === "downloading" || st === "unpacking" ? "The update is downloading."
-                            : st === "ready" || st === "restarting" ? "The update is ready."
-                            : offered ? "An update is out." : ""
-                        Pill { text: "Show"; accessibleName: "Show the update on the Build page"; tone: "cyan"; visible: updatesRow.offered; onClicked: win.page = "build" }
-                        Pill { text: "Check for updates"; enabled: app.updateState !== "checking"; onClicked: app.checkUpdate() }
-                    }
-                    Label {
-                        x: 64; width: 1030 - 64 - 40
-                        visible: app.updateSetAside
-                        text: "An update didn't start on this PC before and was set aside. Check for updates to try it again."
-                        color: pal.subLabel; font.pixelSize: 17; wrapMode: Text.WordWrap
-                        bottomPadding: 10
-                    }
-                    CardRow {
-                        label: "Look"; sub: "System follows Windows' light or dark setting."
-                        Pill { text: "System"; accessibleName: "System theme"; tone: app.themeMode === "system" ? "cyan" : "grey"; onClicked: app.setThemeMode("system") }
-                        Pill { text: "Light"; accessibleName: "Light theme"; tone: app.themeMode === "light" ? "cyan" : "grey"; onClicked: app.setThemeMode("light") }
-                        Pill { text: "Dark"; accessibleName: "Dark theme"; tone: app.themeMode === "dark" ? "cyan" : "grey"; onClicked: app.setThemeMode("dark") }
-                    }
+                Row {
+                    spacing: 8
+                    Btn { compact: true; tone: "ghost"; text: tr("About and licences"); accessibleName: "About and licences (Help)"; onClicked: app.about() }
                 }
             }
         }
 
-        }
-
-        // ---- the SD cards to choose from, under the Choose pill
-        Item {
-            id: cardMenu
-            objectName: "cardMenu"  // test_window.py opens it
+        // files dropped anywhere on the window
+        DropArea {
             anchors.fill: parent
-            visible: false
-            property point at
-            function openAt(item) { at = item.mapToItem(surface, item.width, item.height + 6); visible = true; lookAgain.forceActiveFocus() }
-            MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: cardMenu.visible = false; onWheel: (wheel) => wheel.accepted = true }
-            Item {
-                x: Math.max(10, Math.min(cardMenu.at.x - width, 1270 - width)); y: Math.max(10, Math.min(cardMenu.at.y, 710 - height))
-                width: 380; height: menuCol.height + 24
-                GlassFace { anchors.fill: parent; radius: 24; glossEdge: 40; bulge: 14 }
-                Column {
-                    id: menuCol
-                    x: 12; y: 12; width: 356
-                    Repeater {
-                        model: app.cards
-                        Rectangle {
-                            width: 356; height: 42; radius: 21
-                            color: pickHover.hovered ? pal.gloss : "transparent"
-                            HoverHandler { id: pickHover }
-                            Label { x: 16; anchors.verticalCenter: parent.verticalCenter; text: modelData.label; color: pal.label; font.pixelSize: 17 }
-                            Hit { ringRadius: 21; name: modelData.label; role: Accessible.MenuItem; onActivated: { cardMenu.visible = false; app.pickCard(modelData.path) } }
-                        }
-                    }
-                    Label { x: 16; height: 42; verticalAlignment: Text.AlignVCenter; visible: app.cards.length === 0; text: "No SD card found"; color: pal.subLabel; font.pixelSize: 17 }
-                    Rectangle {
-                        width: 356; height: 42; radius: 21
-                        color: againHover.hovered ? pal.gloss : "transparent"
-                        HoverHandler { id: againHover }
-                        Label { x: 16; anchors.verticalCenter: parent.verticalCenter; text: "Look again"; color: pal.cyanText; font.pixelSize: 17 }
-                        Hit { id: lookAgain; ringRadius: 21; name: "Look again for SD cards"; role: Accessible.MenuItem; onActivated: app.refreshCards() }
-                    }
-                }
-            }
-        }
-
-        // ---- the game's pictures and sound, under the Art pill: the start-up screens' (the GamePad's can have a picture of its own), the Wii
-        // U Menu icon's, the game's start-up sound and the GamePad's bezel
-        Item {
-            id: artMenu
-            objectName: "artMenu"  // test_window.py opens it
-            anchors.fill: parent
-            visible: false
-            property point at
-            function openAt(item) { at = item.mapToItem(surface, item.width, item.height + 6); visible = true; artFirst.focusIn() }
-            MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: artMenu.visible = false; onWheel: (wheel) => wheel.accepted = true }
-            Item {
-                x: Math.max(10, Math.min(artMenu.at.x - width, 1270 - width)); y: Math.max(10, Math.min(artMenu.at.y, 710 - height))
-                width: 380; height: artCol.height + 24
-                GlassFace { anchors.fill: parent; radius: 24; glossEdge: 40; bulge: 14 }
-                Column {
-                    id: artCol
-                    x: 12; y: 12; width: 356
-                    ArtEntry { id: artFirst; label: "Start-up screen art..."; chosen: app.artText; onPicked: { artMenu.visible = false; app.chooseArt() } }
-                    ArtEntry { label: "Wii U Menu icon..."; chosen: app.iconText; onPicked: { artMenu.visible = false; app.chooseIcon() } }
-                    ArtEntry { label: "GamePad start screen..."; chosen: app.padArtText; onPicked: { artMenu.visible = false; app.choosePadArt() } }
-                    ArtEntry { label: "This game's sound..."; chosen: app.gameSoundText; onPicked: { artMenu.visible = false; app.chooseGameSound() } }
-                    ArtEntry { label: "GamePad bezel..."; chosen: app.bezelText; onPicked: { artMenu.visible = false; app.chooseBezel() } }
-                    ArtEntry { label: "Restore the default art"; visible: app.artOwn; onPicked: { artMenu.visible = false; app.findArt() } }
-                    ArtEntry { label: "Remove the bezel"; danger: true; visible: app.hasBezel; onPicked: { artMenu.visible = false; app.removeBezel() } }
-                    ArtEntry { label: "Remove the game's sound"; danger: true; visible: app.hasGameSound; onPicked: { artMenu.visible = false; app.removeGameSound() } }
-                    ArtEntry { label: "Remove the GamePad picture"; danger: true; visible: app.hasPadArt; onPicked: { artMenu.visible = false; app.removePadArt() } }
-                    ArtEntry { label: "Remove the icon picture"; danger: true; visible: app.hasIconArt; onPicked: { artMenu.visible = false; app.removeIcon() } }
-                    ArtEntry { label: "Remove the art and icon"; danger: true; visible: app.hasArt; onPicked: { artMenu.visible = false; app.removeArt() } }
+            enabled: !win.busy
+            onDropped: (drop) => { app.dropFiles(drop.urls.map(u => u.toString())); if (app.hasGame && win.page !== "builds") win.page = "game" }
+            Rectangle {
+                anchors.fill: parent
+                visible: parent.containsDrag
+                color: "transparent"
+                border.color: pal.accent
+                border.width: 4
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: dropLab.implicitWidth + 40; height: 56; radius: 28
+                    color: pal.accent
+                    Label { id: dropLab; anchors.centerIn: parent; text: tr("Drop to add"); color: pal.onAccent; font.pixelSize: 16; font.weight: Font.DemiBold }
                 }
             }
         }
@@ -1336,8 +1863,7 @@ ApplicationWindow {
     Item {
         id: dialogLayer
         objectName: "dialog"  // test_window.py looks for it
-        width: win.width
-        height: win.height
+        anchors.fill: parent
         visible: !!app.dialog
         onDChanged: if (app.dialog) Qt.callLater(yesPill.focusIn)  // each question, not just the first, starts on yes
         readonly property var d: app.dialog || ({ title: "", message: "", yes: "OK", no: "", tone: "info" })
@@ -1346,47 +1872,46 @@ ApplicationWindow {
             color: pal.dim
             MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: (wheel) => wheel.accepted = true }
         }
-        Item {
-            width: 1280; height: 720
-            x: (win.width - width) / 2
-            y: (win.height - height) / 2
-            scale: win.s
-            Item {
-                id: ask
-                width: 700
-                // never more than 80% of the window: a long message scrolls and the buttons stay in sight
-                height: Math.min(576, msgView.y + message.implicitHeight + 92)
-                anchors.centerIn: parent
-                GlassFace { anchors.fill: parent }
-                Light { x: 26; y: 24; tone: dialogLayer.d.tone === "warn" || dialogLayer.d.tone === "error" ? "red" : "cyan" }
-                Label {
-                    id: askTitle
-                    x: 64; y: 12; width: ask.width - 88
-                    text: dialogLayer.d.title; color: pal.title; font.pixelSize: 30; wrapMode: Text.WordWrap
-                }
-                Flickable {
-                    id: msgView
-                    x: 28; y: askTitle.y + askTitle.height + 14; width: ask.width - 46
-                    height: ask.height - y - 88
-                    contentHeight: message.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: Thumb { policy: msgView.contentHeight > msgView.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded }
-                    Label { id: message; width: msgView.width - 16; text: dialogLayer.d.message; color: pal.label; font.pixelSize: 18; wrapMode: Text.Wrap }
-                }
-                Row {
-                    anchors.right: parent.right; anchors.rightMargin: 24
-                    anchors.bottom: parent.bottom; anchors.bottomMargin: 24
-                    spacing: 8
-                    Pill { id: noPill; visible: dialogLayer.d.no.length > 0; text: dialogLayer.d.no; onClicked: app.answer(false) }
-                    Pill { id: yesPill; text: dialogLayer.d.yes; tone: "cyan"; onClicked: app.answer(true) }
-                }
+        Rectangle {
+            id: ask
+            width: Math.min(620, parent.width - 48)
+            // never more than 80% of the window: a long message scrolls and the buttons stay in sight
+            height: Math.min(parent.height * 0.8, askTitle.implicitHeight + message.implicitHeight + 120)
+            anchors.centerIn: parent
+            radius: 18
+            color: pal.panel
+            border.color: pal.line
+            Rectangle {
+                x: 24; y: 28; width: 10; height: 10; radius: 5
+                color: dialogLayer.d.tone === "warn" || dialogLayer.d.tone === "error" ? pal.red : pal.accent
+            }
+            Label {
+                id: askTitle
+                x: 44; y: 20; width: ask.width - 68
+                text: dialogLayer.d.title; color: pal.text; font.family: T.display; font.pixelSize: 20; font.weight: Font.DemiBold; wrapMode: Text.WordWrap
+            }
+            Flickable {
+                id: msgView
+                x: 24; y: askTitle.y + askTitle.height + 12; width: ask.width - 40
+                height: ask.height - y - 76
+                contentHeight: message.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: msgView.contentHeight > msgView.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded }
+                Label { id: message; width: msgView.width - 16; text: dialogLayer.d.message; color: pal.muted; font.pixelSize: 14; wrapMode: Text.Wrap }
+            }
+            Row {
+                anchors.right: parent.right; anchors.rightMargin: 20
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 18
+                spacing: 8
+                Btn { id: noPill; visible: dialogLayer.d.no.length > 0; text: dialogLayer.d.no; onClicked: app.answer(false) }
+                Btn { id: yesPill; text: dialogLayer.d.yes; tone: "primary"; onClicked: app.answer(true) }
             }
         }
     }
 
-    Shortcut { sequences: [StandardKey.Open]; enabled: !win.blocked && !win.busy; onActivated: { win.page = "build"; app.chooseGame() } }
+    Shortcut { sequences: [StandardKey.Open]; enabled: !win.blocked && !win.busy; onActivated: { app.chooseGame(); if (app.hasGame) win.page = "game" } }
     Shortcut { sequence: "F1"; enabled: !win.blocked; onActivated: win.page = "help" }
     Shortcut { sequences: ["Return", "Enter"]; enabled: dialogLayer.visible && !noPill.hasFocus; onActivated: app.answer(true) }
-    Shortcut { sequence: "Escape"; enabled: win.blocked; onActivated: dialogLayer.visible ? app.answer(false) : cardMenu.visible = artMenu.visible = false }
+    Shortcut { sequence: "Escape"; enabled: win.blocked; onActivated: app.answer(false) }
 }

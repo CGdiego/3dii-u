@@ -34,6 +34,7 @@ def main():
     production += function(source, 'constexpr bool color_has_alpha(') + '\n' + function(source, 'constexpr u32 surface_comp_map(')
     production += '\n' + lookup + '\n' + records
     production += '\ntemplate <class Match>\n' + function(source, 'Surface *find_surface(u32 addr, bool depth, Match match)')
+    production += '\n' + function(source, 'static Surface *display_transfer_source(')
     production += '\n' + copy
     production += '\n' + source[source.index('constexpr u32 SLICES ='):source.index('// A word every 128 bytes')]
     production += '\n' + function(source, 'static int screen_of(')
@@ -42,6 +43,7 @@ def main():
     production += '\n' + source[source.index('static u32 lcd_buffer_size('):source.index('// The top screen as its LCD buffer holds it')]
     production += '\n' + function(source, 'bool transfer_source(const Surface &s) {')
     production += '\n' + function(source, 'void forget_unused()')
+    production += '\n' + function(source, 'bool gx2_memory_fill(')
     production += '\n' + '\n'.join(function(source, signature) for signature in (
         'bool share_depth_block(', 'void apply_scale(', 'GX2Surface depth_storage_layout(',
         'void take_depth_block(', 'static void relieve_mem1() {',

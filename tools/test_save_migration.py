@@ -12,7 +12,8 @@ CASES = (
     'locked-common', 'shorter', 'merge', 'account-existing', 'write', 'input-close', 'output-close', 'rename', 'rollback',
     'too-large', 'negative-size', 'probe-open', 'probe-no-account', 'probe-increment', 'probe-root-status', 'probe-entry',
     'probe-savedata-status', 'probe-account-status', 'probe-empty', 'copy-increment', 'flush-unavailable', 'flush-negative',
-    'flush-confirmed', 'flush-rollback-stuck', 'packed', 'new-account',
+    'flush-confirmed', 'flush-rollback-stuck', 'packed', 'new-account', 'pending-import', 'bad-import-marker',
+    'pending-checkpoint', 'bad-checkpoint-marker', 'empty-checkpoint-journal', 'secure-only', 'secure-only-old', 'bad-secure-slots',
 )
 
 

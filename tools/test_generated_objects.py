@@ -157,6 +157,8 @@ class GeneratedObjects(unittest.TestCase):
         out = self.root / 'out'
         game = SimpleNamespace(name='fixture', gen_dir=str(gen), out=str(out), rpx=str(out/'fixture.rpx'), nm=str(out/'fixture.nm'))
         def run(argv, **kwargs):
+            if argv[0].endswith('nm.exe') and (code / 'gs_native.o').is_file():
+                kwargs['stdout'].write(b'00000010 R gs_native_count\n00000020 R gs_native_table\n')
             if '-o' in argv:
                 target = Path(argv[argv.index('-o') + 1])
                 if not target.is_absolute():
@@ -191,17 +193,21 @@ class GeneratedObjects(unittest.TestCase):
         args = SimpleNamespace(jobs=1, opt=None)
 
         def generate(argv, **kwargs):
+            if Path(argv[1]).name == 'dvlb_to_log.py':
+                self.assertEqual(argv[2:], [game.dir, '--geometry-only'])
+                return SimpleNamespace(returncode=0, stdout='')
             self.assertEqual(Path(argv[-1]), asset)
             Path(argv[2]).write_text('generated geometry')
             return SimpleNamespace(returncode=0, stdout='')
 
         with patch.object(b, 'run', side_effect=generate) as run, patch.object(b, 'compile_all') as compile_all, contextlib.redirect_stdout(io.StringIO()):
             b.build_game_code(game, args)
-            run.assert_not_called()
+            run.assert_called_once()
             self.assertEqual(compile_all.call_args.args[0], [])
             game.asset_geometry = asset.as_posix()
             b.build_game_code(game, args)
-            run.assert_called_once()
+            self.assertEqual([Path(call.args[0][1]).name for call in run.call_args_list],
+                             ['dvlb_to_log.py', 'dvlb_to_log.py', 'pica_to_c.py'])
             self.assertEqual([item[0] for item in compile_all.call_args.args[0]], ['gs_native'])
 
     def test_runtime_source_lists_match_each_platform(self):
@@ -217,11 +223,17 @@ class GeneratedObjects(unittest.TestCase):
             path = port/name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('')
-        shared = {str(runtime/name).replace('\\', '/') for name in ('core.cpp', 'services/service.cpp', 'gpu/draw.cpp', 'audio/mixer.cpp')}
-        with patch.object(b, 'RT', str(runtime)), patch.object(b, 'PORT', str(port)):
-            self.assertEqual(set(b.runtime_sources()), shared | {str(port/'wiiu/camera.cpp').replace('\\', '/')})
-            self.assertEqual(set(b.runtime_sources(host=True)), shared | {str(runtime/'profile.cpp').replace('\\', '/'),
-                str(port/'pc/native.cpp').replace('\\', '/'), str(port/'pc/win/compat.cpp').replace('\\', '/')})
+        link = self.root/'third_party/3ds-link'
+        console_sources = ('src/room_client.cpp', 'src/dlph_wire.c', 'enet/host.c', 'enet/wiiu.c')
+        for name in (*console_sources, 'enet/unix.c'):
+            path = link/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('')
+        shared = {runtime/name for name in ('core.cpp', 'services/service.cpp', 'gpu/draw.cpp', 'audio/mixer.cpp')}
+        with patch.object(b, 'ROOT', self.root.as_posix()), patch.object(b, 'RT', str(runtime)), patch.object(b, 'PORT', str(port)):
+            self.assertEqual(set(map(Path, b.runtime_sources())), shared | {port/'wiiu/camera.cpp', *(link/name for name in console_sources)})
+            self.assertEqual(set(map(Path, b.runtime_sources(host=True))), shared | {
+                runtime/'profile.cpp', port/'pc/native.cpp', port/'pc/win/compat.cpp'})
 
 
 if __name__ == '__main__':

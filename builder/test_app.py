@@ -179,6 +179,7 @@ try:
     # a build to publish is given its release's tag, and only one of this version's
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import make_app
+    import PySide6  # Qt can change PATH on its first import. Establish the baseline before mocking it.
     tag = 'builder-1.0-beta-2026-11-13'
     assert make_app.release_tag(['make_app.py'], '1.0') == '' and make_app.release_tag(['make_app.py', '--release', tag], '1.0') == tag
     for bad in (['--release'], ['--release', 'deps-1'], ['--release', 'builder-2.0-beta-2026-11-13'], ['--release', '1.0']):
@@ -202,7 +203,7 @@ try:
     installer.__main__.run = collect
     with mock.patch.dict(sys.modules, {'PyInstaller': installer, 'PyInstaller.__main__': installer.__main__,
                                       'gui': types.SimpleNamespace(VERSION='1.0')}), \
-            mock.patch.dict(os.environ, {'PATH': 'unrelated-tools', 'WINDIR': os.environ.get('WINDIR', 'C:/Windows')}), \
+            mock.patch.dict(os.environ, {'PATH': 'unrelated-tools', 'WINDIR': os.environ.get('WINDIR', os.path.join(base, 'Windows'))}), \
             mock.patch.object(make_app, 'make_icon'), mock.patch.object(make_app, 'version_resource'), \
             mock.patch.object(make_app, 'unconfirmed', return_value=[]), \
             mock.patch.object(make_app.os, 'makedirs'):

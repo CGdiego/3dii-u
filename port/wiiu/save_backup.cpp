@@ -8,6 +8,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fcntl.h>
+#include <iterator>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -27,7 +28,9 @@ namespace {
 namespace fs = std::filesystem;
 using Path = fs::path;
 struct Context { Path save, card; uint64_t id; std::string title; };
-constexpr const char *parts[] = {"savedata", "extdata"};
+constexpr char secure_part[] = "savedata.secure";
+constexpr unsigned secure_bit = 1u << 2;
+constexpr const char *parts[] = {"savedata", "extdata", secure_part};
 constexpr const char *card_mount = "fs:/vol/external01";
 constexpr const char *restore_request = "save_restore", *restore_journal = ".checkpoint-restore";
 #ifdef O_BINARY
@@ -264,6 +267,8 @@ bool export_backup(const Context &c, time_t now, std::string &message) {
     std::vector<std::string> ids;
     if (!list_ids(c.save / "extdata", ids)) return false;
     if (ids.empty() && empty_directory(c.save / "savedata")) return false;
+    const Path secure = c.save / secure_part;
+    if (!checked(secure)) return false;
     char stamp[32];
     const auto *tm = localtime(&now);
     if (!tm || !strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", tm)) return false;
@@ -291,6 +296,7 @@ bool export_backup(const Context &c, time_t now, std::string &message) {
         if (ok) ok = copy_tree(c.save / "extdata" / id, temp / "extra" / (ids.size() == 1 ? "data" : id));
     }
     if (ok) ok = put(temp / "meta" / "pair.txt", pairing);
+    if (ok && present(secure)) ok = copy_tree(secure, temp / "meta" / secure_part);
     // Save is published last: an incomplete pair cannot be selected by newest().
     if (ok) ok = move(ids.size() == 1 ? temp / "extra" / "data" : temp / "extra", extra / name);
     if (ok) ok = move(temp / "meta", meta / name);
@@ -329,11 +335,13 @@ bool read_plan(const Context &c, const Path &path, Plan &p) {
     const size_t tail = s.size() - 6;
     if (!selection(c, s.substr(0, tail), p.name) || s[tail+1] != ' ' || s[tail+3] != ' ' || s[tail+5] != '\n') return false;
     p.selected = s[tail] - '0'; p.original = s[tail+2] - '0'; p.after = s[tail+4] - '0';
-    return (p.selected == 1 || p.selected == 3) && !(p.original & ~p.selected) && (p.after == 1 || (p.after == 3 && p.selected == 3));
+    const unsigned save_selection = p.selected & ~secure_bit;
+    return (save_selection == 1 || save_selection == 3) && !(p.original & ~p.selected) &&
+           (p.after & 1) && !(p.after & ~p.selected);
 }
 bool rollback(const Context &c, const Plan &p) {
     const Path tx = transaction(c);
-    for (int i = 1; i >= 0; --i) if (p.selected & (1u << i)) {
+    for (int i = std::ssize(parts) - 1; i >= 0; --i) if (p.selected & (1u << i)) {
         const Path live = c.save / parts[i], old = tx / "previous" / parts[i], next = tx / "next" / parts[i];
         if (!checked(live) || !checked(old) || !checked(next)) return false;
         if (present(old)) {
@@ -385,7 +393,7 @@ Restore take(const Context &c, std::string &message) {
             std::string committed;
             if (present(tx / "committed")) {
                 if (!read(tx / "committed", committed) || committed != plan_record(c, prior)) return Restore::Unsafe;
-                for (unsigned i = 0; i < 2; ++i) if (prior.selected & (1u << i)) {
+                for (unsigned i = 0; i < std::size(parts); ++i) if (prior.selected & (1u << i)) {
                     // Deferred confirmation cleanup allows play; the live trees may have changed since commit.
                     if (present(tx / "previous" / parts[i]) != bool(prior.original & (1u << i)) || present(tx / "next" / parts[i])) {
                         message = "The completed restore is inconsistent; leave recovery files intact.";
@@ -396,7 +404,7 @@ Restore take(const Context &c, std::string &message) {
                 const bool requested = present(request);
                 if (!requested || (read(request, pending) && pending == record(c, prior.name))) {
                     if (!finish(c)) return Restore::Deferred;
-                    message = "Backup restored. The previous save pair is retained in save storage.";
+                    message = "Backup restored. The previous save is retained in save storage.";
                     return requested ? Restore::Restored : Restore::None;
                 }
                 message = "The completed restore has an unexpected pending request; leave it intact.";
@@ -418,6 +426,7 @@ Restore take(const Context &c, std::string &message) {
     std::string pending;
     if (!read(request, pending) || !selection(c, pending, p.name) || !directory(c.card)) return Restore::Deferred;
     const Path save = game(c, "saves") / p.name, extra = game(c, "extdata") / p.name, meta = game(c, ".3dii-u") / p.name;
+    const Path secure = meta / secure_part;
     if (!directory(save) || !tree(save) || !directory(c.save / "savedata")) return Restore::Deferred;
     std::vector<std::string> ids;
     if (!checked(meta)) return Restore::Deferred;
@@ -437,7 +446,14 @@ Restore take(const Context &c, std::string &message) {
         p.selected = 3;
         p.after = ids.empty() ? 1 : 3;
     } else if (empty_directory(save)) return Restore::Deferred;
-    for (unsigned i = 0; i < 2; ++i) if (p.selected & (1u << i)) {
+    // Even a raw Checkpoint import replaces the old save's secure values.
+    p.selected |= secure_bit;
+    if (!checked(secure)) return Restore::Deferred;
+    if (present(secure)) {
+        if (!directory(secure) || !tree(secure)) return Restore::Deferred;
+        p.after |= secure_bit;
+    }
+    for (unsigned i = 0; i < std::size(parts); ++i) if (p.selected & (1u << i)) {
         const Path live = c.save / parts[i];
         if (!checked(live) || (present(live) && (!directory(live) || !tree(live)))) return Restore::Deferred;
         if (present(live)) p.original |= 1u << i;
@@ -449,8 +465,9 @@ Restore take(const Context &c, std::string &message) {
     bool ok = copy_tree(save, tx / "next" / "savedata");
     if (ok && !ids.empty()) ok = mkdirs(tx / "next" / "extdata");
     for (const auto &id : ids) if (ok) ok = copy_tree(ids.size() == 1 ? extra : extra / id, tx / "next" / "extdata" / id);
+    if (ok && (p.after & secure_bit)) ok = copy_tree(secure, tx / "next" / secure_part);
     if (!ok || !publish(tx / "ready", plan_record(c, p)) || !flush()) return Restore::Deferred;
-    for (unsigned i = 0; ok && i < 2; ++i) if (p.selected & (1u << i)) {
+    for (unsigned i = 0; ok && i < std::size(parts); ++i) if (p.selected & (1u << i)) {
         if (p.original & (1u << i)) ok = move(c.save / parts[i], tx / "previous" / parts[i]) && flush();
         if (ok && (p.after & (1u << i))) ok = move(tx / "next" / parts[i], c.save / parts[i]) && flush();
     }
@@ -465,7 +482,7 @@ Restore take(const Context &c, std::string &message) {
     }
     message = "Backup restored; confirmation cleanup is pending.";
     if (!finish(c)) return Restore::Deferred;
-    message = "Backup restored. The previous save pair is retained in save storage.";
+    message = "Backup restored. The previous save is retained in save storage.";
     return Restore::Restored;
 }
 }  // namespace
@@ -502,9 +519,17 @@ bool known_newest(int when[6]) {
 Restore take_staged_restore(std::string &message) {
     const auto c = current();
     // Listing the game's mounted folder can confirm an ordinary boot without statting the restore journal.
-    if (save_dir_lacks(c.save.string(), restore_request, restore_journal)) {
+    if (save_dir_lacks(c.save.string(), restore_request, restore_journal, save_import_pending)) {
         message.clear();
         return Restore::None;
+    }
+    if (!checked(c.save)) {
+        message = "Cannot verify the game's restore folder; no restore files changed.";
+        return Restore::Unsafe;
+    }
+    if (!recover_content_import((c.save / "savedata").string(), (c.save / "save_imported").string())) {
+        message = "An interrupted bundled save import could not be recovered. Its previous save was kept.";
+        return Restore::Unsafe;
     }
     return take(c, message);
 }

@@ -8,7 +8,7 @@ Cemu profile with check_ports.cemu_profile(), and launch with cemu_run.ps1.
 Run tools/gpu_replay_verify.py on the guest's common-save output with
 --backend productionGX2 and --reference <out>/analytical.
 An empty common directory selects diagnostic240; a default480 marker selects
-the production480 setting. Both must report six native draws and zero fallback.
+the production480 setting. Both must report nine native draws and zero fallback.
 """
 import argparse
 import hashlib
@@ -60,7 +60,7 @@ def main():
         for path in sorted((ROOT / directory).rglob('*')):
             if path.is_file() and path.suffix in ('.cpp', '.h', '.c', '.inc', '.py'):
                 copy(path, path.relative_to(ROOT))
-    for name in ('tools/shadergen_main.cpp', 'tools/shadergen_lists.cpp',
+    for name in ('tools/fallbackgen.cpp', 'tools/shadergen_main.cpp', 'tools/shadergen_lists.cpp',
                  'tools/win/build3ds.py', 'tools/win/objcache.py', 'tools/win/shadergen_stubs.cpp',
                  'tools/wup_safety.py', 'tools/gsh_rules.py', 'tools/test_gpu_render.cpp',
                  'tools/gpu_replay_verify.py', 'third_party/cafeglsl/glslcompiler.exe',
@@ -180,14 +180,14 @@ def main():
         'host_analytical': True, 'target_execution': 'NOT RUN', 'title_id': '000500001052504c',
         'fixture_sha256': sha(fixture), 'shader_pack': {name: sha(content / name) for name in ('shaders.gsh', 'shaders.idx')},
         'fixture_input_sha256': {path.name: sha(path) for path in host_output.glob('*.bin')
-            if path.name.endswith(('_commands.bin', '_vertices.bin')) or path.name == 'texture.bin'},
+            if path.name.endswith(('_commands.bin', '_vertices.bin')) or path.name in ('texture.bin', 'alpha_blend.bin')},
         'maximum_compiler_jobs': 1, 'free_bytes': shutil.disk_usage(output).free,
         'launch_argv_template': ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
             '<unchanged runner in isolated Cemu tree>', '-Rpx', str(rpx), '-Low', '1052504c', '-Seconds', '20',
             '-Shots', '1', '-Out', '<new capture directory>'],
         'verify_argv': [sys.executable, str(ROOT / 'tools/gpu_replay_verify.py'), '<common-save-output>',
             '--backend', 'productionGX2', '--reference', str(analytical), '--png-output', '<new PNG directory>'],
-        'limits': 'Native240 is diagnostic1x; default480 uses production scaling/readback. Cemu is not console hardware. Texture coverage uses one nearest-filtered 8x8 Morton tile.'}
+        'limits': 'Native240 is diagnostic1x; default480 uses production scaling/readback. Cemu is not console hardware. Texture coverage uses nearest-filtered 8x8 Morton tiles.'}
     (output / 'commands.json').write_text(json.dumps(commands, indent=2) + '\n')
     (output / 'build_proof.json').write_text(json.dumps(proof, indent=2) + '\n')
     print(json.dumps({'rpx': str(rpx), 'rpx_sha256': sha(rpx), 'target_execution': 'NOT RUN'}), flush=True)
