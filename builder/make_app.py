@@ -13,6 +13,7 @@ without it never updates itself."""
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -40,7 +41,7 @@ SCRIPT_MODULES = ('urllib.request', 'ssl',  # covers.py, when the window is the 
                   'wave',  # tools/make_boot_sound.py, for the window's start-up sound
                   'argparse', 'bisect', 'builtins', 'csv', 'concurrent.futures', 'filecmp', 'glob', 'hashlib', 'mmap', 'runpy', 'shlex', 'zlib',
                   'cryptography.hazmat.primitives.ciphers')  # the last for phase0/tools/pack_wup.py, which packs the WUP
-EXCLUDE = ('numpy', 'PIL', 'tkinter', 'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets', 'PySide6.QtWebEngineQuick', 'PySide6.QtPdf',
+EXCLUDE = ('numpy', 'tkinter', 'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets', 'PySide6.QtWebEngineQuick', 'PySide6.QtPdf',
            'PySide6.QtMultimedia', 'PySide6.Qt3DCore', 'PySide6.QtCharts', 'PySide6.QtDataVisualization', 'PySide6.QtGraphs', 'PySide6.QtQuick3D')
 # PyInstaller takes every Qt Quick module along; the window imports only QtQuick's own (Controls, Layouts, Shapes, Effects, Particles)
 KEEP_QML = ('QtQuick', 'QtQml')
@@ -219,6 +220,28 @@ def unconfirmed(compat, games, catalog_games=None):
     return sorted(g['slug'] for k, g in compat.items() if not k.startswith('_') and g['status'] == 'Complete' and not listed(g['slug']))
 
 
+WINDOW_SOURCES = ('Bridge.cs', 'Ui.cs', 'Styles.cs', 'MainWindow.cs', 'Pages.cs')
+WINDOW_REFERENCES = ('WPF/PresentationFramework.dll', 'WPF/PresentationCore.dll', 'WPF/WindowsBase.dll', 'System.Xaml.dll', 'System.Web.Extensions.dll',
+                     'System.Windows.Forms.dll', 'System.Core.dll', 'WPF/UIAutomationProvider.dll', 'WPF/UIAutomationTypes.dll')
+
+
+def compile_window(exe, icon):
+    """The C# window (cswindow/) as exe, compiled by the C# compiler of the .NET Framework 4.8 every Windows 10 and 11 carries: the window
+    then needs nothing installed. Its icon is the app's."""
+    framework = os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Microsoft.NET', 'Framework64', 'v4.0.30319')
+    csc = os.path.join(framework, 'csc.exe')
+    if not os.path.isfile(csc):
+        sys.exit(f'The C# window needs the .NET Framework 4 compiler: {csc} is missing')
+    folder = os.path.join(HERE, 'cswindow')
+    cmd = [csc, '/nologo', '/target:winexe', '/optimize+', '/warn:3', f'/out:{exe}'] + ([f'/win32icon:{icon}'] if icon else [])
+    cmd += [f'/r:{os.path.join(framework, r)}' for r in WINDOW_REFERENCES]
+    cmd += [os.path.join(folder, s) for s in WINDOW_SOURCES]
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    if done.returncode or not os.path.isfile(exe):
+        sys.exit('The C# window did not compile:\n' + done.stdout + done.stderr)
+    return exe
+
+
 def made_sounds():
     """the window's sounds, made here once (seconds of Python a user's first start must not spend), in the work folder"""
     import sounds
@@ -276,6 +299,8 @@ def main():
     os.makedirs(WORK, exist_ok=True)
     ico = os.path.join(WORK, 'icon.ico')
     make_icon(ico)
+    with open(ico, 'rb') as f:
+        icon_bytes = f.read()  # for the C# window, after PyInstaller is done with its work folder
     details = os.path.join(WORK, 'version.txt')
     version_resource(details, gui.VERSION)
     args = [os.path.join(HERE, 'app.py'), '--name', NAME, '--windowed', '--onedir', '--noconfirm', '--clean', '--distpath', OUT,
@@ -284,8 +309,9 @@ def main():
             '--add-data', f'{os.path.join(HERE, "compat.json")}{os.pathsep}.',
             '--add-data', f'{os.path.join(HERE, "faq.json")}{os.pathsep}.',
             '--add-data', f'{os.path.join(HERE, "HOMEBREW_GUIDE.txt")}{os.pathsep}.',
-            '--add-data', f'{os.path.join(HERE, "faq.nl.json")}{os.pathsep}.',
             '--add-data', f'{os.path.join(HERE, "lang")}{os.pathsep}lang',  # the window's translations (gui.ui_strings)
+            *[a for name in sorted(os.listdir(HERE)) if name.startswith('faq.') and name.endswith('.json') and name != 'faq.json'
+              for a in ('--add-data', f'{os.path.join(HERE, name)}{os.pathsep}.')],  # the help in each language (gui.faq_for)
             '--add-data', f'{made_sounds()}{os.pathsep}sounds',  # its clicks and ambient loop, ready-made (sounds.py)
             '--add-data', f'{os.path.join(HERE, "icon.png")}{os.pathsep}.',
             '--add-data', f'{os.path.join(HERE, "bin", "makerom.exe")}{os.pathsep}bin',
@@ -319,6 +345,12 @@ def main():
     # the same app under a name of its own, which starts drawn without the graphics card's driver (app.py, SAFE_MODE): for a PC whose
     # window stays white. The exe carries its code; the copy shares _internal and engine with it.
     shutil.copy2(os.path.join(app, NAME + '.exe'), os.path.join(app, f'{NAME} (safe mode).exe'))
+    # the C# window (cswindow/): drawn by Windows' own WPF instead of Qt Quick, on the same engine (app.py --service)
+    if not os.path.isfile(ico):  # PyInstaller's work folder may be gone by now: the icon as it was made
+        os.makedirs(os.path.dirname(ico), exist_ok=True)
+        with open(ico, 'wb') as f:
+            f.write(icon_bytes)
+    print(f'C# window: {compile_window(os.path.join(app, NAME + " (C#).exe"), ico)}')
     import aroma_support
     module = os.environ.get('THREEDII_AROMA_MODULE')
     source = os.environ.get('THREEDII_AROMA_SOURCE')
@@ -329,6 +361,10 @@ def main():
     # the app's licence (EUPL-1.2) and every bundled part's notice and full licence text, as the licences ask of a binary release
     shutil.copyfile(os.path.join(ROOT, 'LICENSE'), os.path.join(app, 'LICENSE.txt'))
     shutil.copyfile(os.path.join(ROOT, 'THIRD_PARTY_LICENSES.md'), os.path.join(app, 'THIRD_PARTY_LICENSES.md'))
+    # Pillow (vcmenu.py draws and packs the DS Virtual Console menu's pictures with it): its licence, with the image libraries its wheel carries
+    import importlib.metadata
+    pillow = next(f for f in importlib.metadata.distribution('pillow').files if f.name.upper().startswith('LICENSE'))
+    shutil.copyfile(pillow.locate(), os.path.join(app, 'Pillow LICENSE.txt'))
     import user_files
     leaked = user_files.bundled(app)
     if leaked:  # keys and console dumps are each user's own: an app carrying one must never ship

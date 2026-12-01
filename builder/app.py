@@ -246,6 +246,11 @@ def main():
             import pipeline
             pipeline.main()
         headless(build)
+    elif len(sys.argv) > 1 and sys.argv[1] == '--service':  # the Builder for the C# window (service.py): no Qt window of its own
+        if not unpacked_whole():
+            cannot_start()
+        import service
+        sys.exit(service.serve())
     elif len(sys.argv) > 1 and sys.argv[1].endswith('.py'):
         argv = sys.argv[1:]
         headless(lambda: run_script(argv))
